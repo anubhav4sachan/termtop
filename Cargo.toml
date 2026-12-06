@@ -1,0 +1,20 @@
+[package]
+name = "termtop"
+version = "0.1.0"
+edition = "2021"
+description = "A btop-style system monitor for unrooted Termux: no root, no Shizuku."
+license = "MIT"
+repository = "https://github.com/anubhav4sachan/termtop"
+
+[dependencies]
+libc = "0.2"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

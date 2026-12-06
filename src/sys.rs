@@ -1,0 +1,414 @@
+//! Thin safe wrappers over the libc calls termtop needs. One of the two files
+//! (with `gpu/raw.rs`, added later) allowed to contain `unsafe`.
+#![allow(unsafe_code)]
+
+use std::ffi::CString;
+use std::io;
+use std::os::fd::RawFd;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+/// Set only by `RawMode::enter()` (stdin). Tests and `enter_fd` never touch it.
+static RAW_ENTERED: AtomicBool = AtomicBool::new(false);
+/// stdin termios saved by `RawMode::enter()`, used by `restore_terminal()`.
+static SAVED_STDIN: Mutex<Option<libc::termios>> = Mutex::new(None);
+/// Write end of the signal self-pipe; -1 until `install_signals()` runs.
+static SIG_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
+static SIG_READ_FD: OnceLock<RawFd> = OnceLock::new();
+
+/// Show cursor, leave the alternate screen, reset attributes.
+const RESTORE_SEQ: &[u8] = b"\x1b[?25h\x1b[?1049l\x1b[0m";
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SysInfo {
+    pub uptime_s: u64,
+    pub load: [f64; 3],
+    pub procs: u32,
+}
+
+pub fn sysinfo() -> Option<SysInfo> {
+    // SAFETY: zeroed sysinfo is a valid out-parameter; the kernel fills it.
+    let mut si: libc::sysinfo = unsafe { std::mem::zeroed() };
+    if unsafe { libc::sysinfo(&mut si) } != 0 {
+        return None;
+    }
+    let l = |i: usize| si.loads[i] as f64 / 65536.0; // SI_LOAD_SHIFT = 16
+    Some(SysInfo {
+        uptime_s: si.uptime.max(0) as u64,
+        load: [l(0), l(1), l(2)],
+        procs: u32::from(si.procs),
+    })
+}
+
+/// `(total bytes, bytes available to unprivileged users)`; `None` on any failure.
+pub fn statvfs(path: &str) -> Option<(u64, u64)> {
+    let c = CString::new(path).ok()?;
+    // SAFETY: zeroed statvfs is a valid out-parameter; `c` is a live NUL-terminated string.
+    let mut sv: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut sv) } != 0 {
+        return None;
+    }
+    let unit = sv.f_frsize as u64;
+    Some((sv.f_blocks as u64 * unit, sv.f_bavail as u64 * unit))
+}
+
+/// Terminal size `(cols, rows)` of stdout; `(80, 24)` when it is not a terminal.
+pub fn win_size() -> (u16, u16) {
+    win_size_of(libc::STDOUT_FILENO)
+}
+
+fn win_size_of(fd: RawFd) -> (u16, u16) {
+    // SAFETY: zeroed winsize is a valid out-parameter for TIOCGWINSZ.
+    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+    let ok = unsafe { libc::ioctl(fd, libc::TIOCGWINSZ as _, &mut ws) } == 0;
+    if ok && ws.ws_col > 0 && ws.ws_row > 0 {
+        (ws.ws_col, ws.ws_row)
+    } else {
+        (80, 24)
+    }
+}
+
+/// Puts a terminal into raw-ish mode (no echo, no line buffering, no flow control)
+/// and restores it on drop. Signals (ISIG) stay enabled so Ctrl-C still reaches us.
+pub struct RawMode {
+    fd: RawFd,
+    saved: libc::termios,
+    global: bool,
+}
+
+impl RawMode {
+    /// Raw mode on stdin; arms `restore_terminal()` for the panic hook and signal exits.
+    pub fn enter() -> io::Result<RawMode> {
+        let mut m = Self::enter_inner(libc::STDIN_FILENO, true)?;
+        *SAVED_STDIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(m.saved);
+        RAW_ENTERED.store(true, Ordering::SeqCst);
+        m.global = true;
+        Ok(m)
+    }
+
+    /// Raw mode on an arbitrary terminal fd. Never touches the process-wide restore state.
+    pub fn enter_fd(fd: RawFd) -> io::Result<RawMode> {
+        Self::enter_inner(fd, false)
+    }
+
+    fn enter_inner(fd: RawFd, global: bool) -> io::Result<RawMode> {
+        // SAFETY: zeroed termios is a valid out-parameter; tcgetattr fills it.
+        let mut saved: libc::termios = unsafe { std::mem::zeroed() };
+        if unsafe { libc::tcgetattr(fd, &mut saved) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut raw = saved;
+        raw.c_lflag &= !(libc::ECHO | libc::ICANON | libc::IEXTEN);
+        raw.c_iflag &= !(libc::IXON | libc::ICRNL);
+        raw.c_cc[libc::VMIN] = 1;
+        raw.c_cc[libc::VTIME] = 0;
+        if unsafe { libc::tcsetattr(fd, libc::TCSAFLUSH, &raw) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(RawMode { fd, saved, global })
+    }
+}
+
+impl Drop for RawMode {
+    fn drop(&mut self) {
+        if self.global {
+            restore_terminal();
+        } else {
+            // SAFETY: `saved` is the termios captured from this fd.
+            unsafe { libc::tcsetattr(self.fd, libc::TCSADRAIN, &self.saved) };
+        }
+    }
+}
+
+/// Restores the terminal armed by `RawMode::enter()`. Once-only and a no-op otherwise,
+/// so it is safe to call from the panic hook, signal exits and `Drop`.
+pub fn restore_terminal() {
+    restore_to(libc::STDOUT_FILENO);
+}
+
+/// Returns whether it restored anything. The `RAW_ENTERED` swap makes it once-only.
+fn restore_to(out_fd: RawFd) -> bool {
+    if !RAW_ENTERED.swap(false, Ordering::SeqCst) {
+        return false;
+    }
+    // SAFETY: plain write of a static buffer; failure is ignored (best effort).
+    unsafe { libc::write(out_fd, RESTORE_SEQ.as_ptr().cast(), RESTORE_SEQ.len()) };
+    // try_lock: never block in a panic hook if another thread died holding the lock.
+    if let Ok(guard) = SAVED_STDIN.try_lock() {
+        if let Some(t) = guard.as_ref() {
+            // SAFETY: `t` is the termios saved from stdin by `RawMode::enter()`.
+            unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSADRAIN, t) };
+        }
+    }
+    true
+}
+
+extern "C" fn on_signal(sig: libc::c_int) {
+    let fd = SIG_WRITE_FD.load(Ordering::Relaxed);
+    if fd >= 0 {
+        // SAFETY: write(2) is async-signal-safe; errno is saved and restored around it.
+        unsafe {
+            let saved = *libc::__errno_location();
+            let b = sig as u8;
+            libc::write(fd, (&b as *const u8).cast(), 1); // O_NONBLOCK: a full pipe drops the byte
+            *libc::__errno_location() = saved;
+        }
+    }
+}
+
+/// Installs handlers for SIGWINCH/SIGTERM/SIGHUP/SIGINT that write the signal number as
+/// one byte to a non-blocking self-pipe, and returns the pipe's read end. Idempotent.
+pub fn install_signals() -> RawFd {
+    *SIG_READ_FD.get_or_init(|| {
+        let mut fds = [0 as RawFd; 2];
+        // SAFETY: `fds` has room for the two descriptors pipe2 writes.
+        let r = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) };
+        assert_eq!(r, 0, "pipe2 failed: {}", io::Error::last_os_error());
+        SIG_WRITE_FD.store(fds[1], Ordering::SeqCst);
+        for sig in [libc::SIGWINCH, libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+            // SAFETY: zeroed sigaction + a handler that only calls async-signal-safe functions.
+            unsafe {
+                let mut sa: libc::sigaction = std::mem::zeroed();
+                sa.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+                sa.sa_flags = libc::SA_RESTART;
+                libc::sigemptyset(&mut sa.sa_mask);
+                libc::sigaction(sig, &sa, std::ptr::null_mut());
+            }
+        }
+        fds[0]
+    })
+}
+
+/// Sends `sig` to `pid`. Refuses `pid <= 0` so a bug can never signal a process group
+/// or every process the user owns.
+pub fn kill(pid: i32, sig: i32) -> io::Result<()> {
+    if pid <= 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing to signal pid <= 0",
+        ));
+    }
+    // SAFETY: kill(2) takes plain integers.
+    if unsafe { libc::kill(pid, sig) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Current UTC offset in seconds east of UTC, as the C library sees the local zone.
+/// A static musl build on Android may report 0 when it cannot find the zone database.
+pub fn local_utc_offset_s() -> i64 {
+    // SAFETY: time(NULL) is valid; localtime_r fills our zeroed tm.
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&now, &mut tm).is_null() {
+            return 0;
+        }
+        tm.tm_gmtoff as i64
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io;
+    use std::os::fd::RawFd;
+    use std::sync::atomic::Ordering;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    /// The signal self-pipe is process-wide, so tests that raise signals must not overlap.
+    static SIG_LOCK: Mutex<()> = Mutex::new(());
+
+    fn drain(fd: RawFd) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+            if n <= 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n as usize]);
+        }
+        out
+    }
+
+    fn openpty() -> (RawFd, RawFd) {
+        let (mut master, mut slave) = (0, 0);
+        let r = unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
+        assert_eq!(r, 0, "openpty failed");
+        (master, slave)
+    }
+
+    fn termios_of(fd: RawFd) -> libc::termios {
+        let mut t: libc::termios = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::tcgetattr(fd, &mut t) }, 0);
+        t
+    }
+
+    #[test]
+    fn sysinfo_reports_nonzero_uptime() {
+        let s = sysinfo().expect("sysinfo");
+        assert!(s.uptime_s > 0);
+        assert!(s.procs > 0);
+        assert!(s.load.iter().all(|l| l.is_finite() && *l >= 0.0));
+    }
+
+    #[test]
+    fn statvfs_root_total_gt_free() {
+        let (total, free) = statvfs("/").expect("statvfs /");
+        assert!(total >= free, "total {total} < free {free}");
+        assert!(free > 0);
+    }
+
+    #[test]
+    fn statvfs_bad_path_is_none() {
+        assert!(statvfs("/nonexistent/termtop-test").is_none());
+        assert!(statvfs("/bad\0path").is_none());
+    }
+
+    #[test]
+    fn restore_terminal_noop_without_raw() {
+        let mut fds = [0 as RawFd; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        assert!(!RAW_ENTERED.load(Ordering::SeqCst));
+        assert!(!restore_to(fds[1]));
+        assert!(!restore_to(fds[1]));
+        unsafe { libc::close(fds[1]) };
+        assert!(
+            drain(fds[0]).is_empty(),
+            "restore wrote bytes without raw mode"
+        );
+        unsafe { libc::close(fds[0]) };
+    }
+
+    #[test]
+    fn enter_fd_does_not_arm_global_restore() {
+        let (master, slave) = openpty();
+        let guard = RawMode::enter_fd(slave).expect("enter_fd");
+        assert!(!RAW_ENTERED.load(Ordering::SeqCst));
+        drop(guard);
+        assert!(!RAW_ENTERED.load(Ordering::SeqCst));
+        unsafe {
+            libc::close(master);
+            libc::close(slave);
+        }
+    }
+
+    #[test]
+    fn raw_mode_clears_echo_and_icanon_then_restores_on_drop() {
+        let (master, slave) = openpty();
+        let before = termios_of(slave);
+        assert_ne!(
+            before.c_lflag & libc::ICANON,
+            0,
+            "fresh pty should be canonical"
+        );
+        let guard = RawMode::enter_fd(slave).expect("enter_fd");
+        let inside = termios_of(slave);
+        assert_eq!(inside.c_lflag & (libc::ECHO | libc::ICANON), 0);
+        drop(guard);
+        let after = termios_of(slave);
+        assert_eq!(after.c_lflag, before.c_lflag);
+        assert_eq!(after.c_iflag, before.c_iflag);
+        assert_eq!(after.c_oflag, before.c_oflag);
+        assert_eq!(after.c_cc, before.c_cc);
+        unsafe {
+            libc::close(master);
+            libc::close(slave);
+        }
+    }
+
+    #[test]
+    fn sigwinch_writes_one_byte_to_selfpipe() {
+        let _g = SIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let fd = install_signals();
+        drain(fd);
+        unsafe { libc::raise(libc::SIGWINCH) };
+        assert_eq!(drain(fd), vec![libc::SIGWINCH as u8]);
+    }
+
+    #[test]
+    fn selfpipe_flood_never_blocks() {
+        let _g = SIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let fd = install_signals();
+        drain(fd);
+        let start = Instant::now();
+        for _ in 0..100_000 {
+            unsafe { libc::raise(libc::SIGWINCH) };
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "handler blocked on a full pipe"
+        );
+        let got = drain(fd);
+        assert!(!got.is_empty());
+        assert!(got.iter().all(|b| *b == libc::SIGWINCH as u8));
+    }
+
+    #[test]
+    fn kill_unknown_pid_is_err() {
+        let e = kill(i32::MAX, 0).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::ESRCH));
+    }
+
+    #[test]
+    fn kill_nonpositive_pid_is_refused() {
+        for pid in [0, -1, i32::MIN] {
+            let e = kill(pid, 0).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "pid {pid}");
+        }
+    }
+
+    #[test]
+    fn kill_signal_zero_on_self_is_ok() {
+        assert!(kill(std::process::id() as i32, 0).is_ok());
+    }
+
+    #[test]
+    fn win_size_of_non_tty_is_default() {
+        let mut fds = [0 as RawFd; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        assert_eq!(win_size_of(fds[1]), (80, 24));
+        unsafe {
+            libc::close(fds[0]);
+            libc::close(fds[1]);
+        }
+    }
+
+    #[test]
+    fn win_size_of_pty_reports_set_size() {
+        let (master, slave) = openpty();
+        let ws = libc::winsize {
+            ws_row: 40,
+            ws_col: 132,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        assert_eq!(
+            unsafe { libc::ioctl(master, libc::TIOCSWINSZ as _, &ws) },
+            0
+        );
+        assert_eq!(win_size_of(slave), (132, 40));
+        unsafe {
+            libc::close(master);
+            libc::close(slave);
+        }
+    }
+
+    #[test]
+    fn local_utc_offset_is_within_real_zones() {
+        let off = local_utc_offset_s();
+        assert!((-12 * 3600..=14 * 3600).contains(&off), "offset {off}");
+    }
+}
