@@ -28,15 +28,12 @@ pub fn mem_panel(st: &State, w: usize, h: usize) -> Vec<String> {
         }
     };
     let disk = match st.disk {
-        Some((total, avail)) if total > 0 => {
-            let used = total.saturating_sub(avail);
-            format!(
-                "{} {}/{}",
-                clean(&st.disk_path),
-                fmt::bytes(used),
-                fmt::bytes(total)
-            )
-        }
+        Some(d) if d.total > 0 => format!(
+            "{} {}/{}",
+            clean(&st.disk_path),
+            fmt::bytes(d.used),
+            fmt::bytes(d.total)
+        ),
         _ => format!("{} n/a", clean(&st.disk_path)),
     };
     let lines = if h >= 2 {

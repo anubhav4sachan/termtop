@@ -20,6 +20,7 @@ use crate::sample::cpu::{CpuSampler, CpuSnapshot};
 use crate::sample::mem::{disk_usage, read_meminfo, MemInfo};
 use crate::sample::proc::{Proc, ProcSampler};
 use crate::sys;
+use crate::sys::Disk;
 use crate::view::once::OnceData;
 use std::path::PathBuf;
 use std::thread::{Builder, Scope, ScopedJoinHandle};
@@ -62,7 +63,7 @@ pub struct Snapshot {
     pub load: Option<[f64; 3]>,
     pub cpu: CpuSnapshot,
     pub mem: MemInfo,
-    pub disk: Option<(u64, u64)>,
+    pub disk: Option<Disk>,
     pub battery: Option<Battery>,
     pub wifi: Option<Wifi>,
     /// Include SSID and BSSID in the JSON (`--wifi-details`).

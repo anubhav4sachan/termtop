@@ -10,6 +10,7 @@ use crate::sample::cpu::CpuSnapshot;
 use crate::sample::mem::MemInfo;
 use crate::sample::proc::Proc;
 use crate::snapshot::{GpuSnap, IfaceSnap};
+use crate::sys::Disk;
 use std::collections::HashMap;
 
 /// History length: enough for the widest braille graph (2 samples per column).
@@ -29,7 +30,7 @@ pub struct State {
     pub cpu_hist: Ring<f32>,
     pub mem: MemInfo,
     pub mem_hist: Ring<f32>,
-    pub disk: Option<(u64, u64)>,
+    pub disk: Option<Disk>,
     pub disk_path: String,
     pub battery: Option<Battery>,
     pub wifi: Option<Wifi>,
@@ -195,7 +196,11 @@ pub mod demo {
             swap_total_kb: 2_097_152,
             swap_free_kb: 1_990_000,
         };
-        s.disk = Some((116_000_000_000, 75_000_000_000));
+        s.disk = Some(Disk {
+            total: 116_000_000_000,
+            used: 41_000_000_000,
+            avail: 75_000_000_000,
+        });
         s.battery = Some(Battery {
             pct: Some(87),
             status: "DISCHARGING".into(),

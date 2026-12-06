@@ -2,6 +2,7 @@
 
 use super::read::read_bounded;
 use crate::sys;
+use crate::sys::Disk;
 use std::path::Path;
 
 /// kB values from `/proc/meminfo`. All zero means "unavailable" (callers show `n/a`).
@@ -57,8 +58,8 @@ pub fn read_meminfo(path: &Path) -> Option<MemInfo> {
     read_bounded(path).map(|s| parse_meminfo(&s))
 }
 
-/// `(total, available)` bytes of the filesystem holding `path`; falls back to `/`.
-pub fn disk_usage(path: &str) -> Option<(u64, u64)> {
+/// Total, used and available bytes of the filesystem holding `path`; falls back to `/`.
+pub fn disk_usage(path: &str) -> Option<Disk> {
     sys::statvfs(path).or_else(|| sys::statvfs("/"))
 }
 
@@ -122,10 +123,9 @@ mod tests {
 
     #[test]
     fn disk_usage_falls_back_to_root() {
-        let (t, f) = disk_usage("/definitely/not/a/path").expect("root fallback");
-        assert!(t >= f && f > 0);
-        let (t2, _) = disk_usage("/").unwrap();
-        assert_eq!(t, t2);
+        let d = disk_usage("/definitely/not/a/path").expect("root fallback");
+        assert!(d.total >= d.avail && d.avail > 0);
+        assert_eq!(d.total, disk_usage("/").unwrap().total);
     }
 
     #[test]

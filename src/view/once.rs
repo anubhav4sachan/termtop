@@ -4,6 +4,7 @@ use super::fmt;
 use super::text::clean;
 use crate::sample::battery::Battery;
 use crate::sample::mem::MemInfo;
+use crate::sys::Disk;
 
 /// Everything `--once` shows. Built by `snapshot::take_once`; plain data so it is testable.
 pub struct OnceData {
@@ -14,7 +15,7 @@ pub struct OnceData {
     pub cores: usize,
     pub mem: MemInfo,
     /// `(total, available)` bytes.
-    pub disk: Option<(u64, u64)>,
+    pub disk: Option<Disk>,
     pub uptime_s: Option<u64>,
 }
 
@@ -59,13 +60,13 @@ fn memory(m: &MemInfo) -> String {
     )
 }
 
-fn storage(disk: Option<(u64, u64)>) -> String {
+fn storage(disk: Option<Disk>) -> String {
     match disk {
-        Some((total, avail)) if total > 0 => format!(
+        Some(d) if d.total > 0 => format!(
             "{} / {} used ({} free)",
-            fmt::bytes(total.saturating_sub(avail)),
-            fmt::bytes(total),
-            fmt::bytes(avail)
+            fmt::bytes(d.used),
+            fmt::bytes(d.total),
+            fmt::bytes(d.avail)
         ),
         _ => "n/a".into(),
     }
@@ -114,7 +115,11 @@ mod tests {
                 swap_total_kb: 4_299_161,
                 swap_free_kb: 3_565_158,
             },
-            disk: Some((111_669_149_696, 95_563_022_336)),
+            disk: Some(Disk {
+                total: 111_669_149_696,
+                used: 16_106_127_360,
+                avail: 95_563_022_336,
+            }),
             uptime_s: Some(23 * 3600 + 45 * 60 + 7),
         }
     }

@@ -92,11 +92,11 @@ fn memory(j: &mut JsonOut, sn: &Snapshot) {
     }
     j.key("disk");
     match sn.disk {
-        Some((total, avail)) => {
+        Some(d) => {
             j.obj_start();
-            kv_int(j, "total_bytes", Some(total as i64));
-            kv_int(j, "used_bytes", Some(total.saturating_sub(avail) as i64));
-            kv_int(j, "avail_bytes", Some(avail as i64));
+            kv_int(j, "total_bytes", Some(d.total as i64));
+            kv_int(j, "used_bytes", Some(d.used as i64));
+            kv_int(j, "avail_bytes", Some(d.avail as i64));
             j.obj_end();
         }
         None => j.null(),

@@ -41,7 +41,7 @@ pub fn sysinfo() -> Option<SysInfo> {
 }
 
 /// `(total bytes, bytes available to unprivileged users)`; `None` on any failure.
-pub fn statvfs(path: &str) -> Option<(u64, u64)> {
+pub fn statvfs(path: &str) -> Option<Disk> {
     let c = CString::new(path).ok()?;
     // SAFETY: zeroed statvfs is a valid out-parameter; `c` is a live NUL-terminated string.
     let mut sv: libc::statvfs = unsafe { std::mem::zeroed() };
@@ -52,15 +52,29 @@ pub fn statvfs(path: &str) -> Option<(u64, u64)> {
         sv.f_frsize as u64,
         sv.f_bsize as u64,
         sv.f_blocks as u64,
+        sv.f_bfree as u64,
         sv.f_bavail as u64,
     ))
 }
 
 /// Block counts to bytes. Some virtual/FUSE filesystems report `f_frsize == 0`, so fall
 /// back to `f_bsize`; multiplication saturates rather than wrapping.
-fn statvfs_bytes(frsize: u64, bsize: u64, blocks: u64, bavail: u64) -> (u64, u64) {
+fn statvfs_bytes(frsize: u64, bsize: u64, blocks: u64, bfree: u64, bavail: u64) -> Disk {
     let unit = if frsize == 0 { bsize } else { frsize };
-    (blocks.saturating_mul(unit), bavail.saturating_mul(unit))
+    Disk {
+        total: blocks.saturating_mul(unit),
+        // like df: reserved blocks are neither used nor available
+        used: blocks.saturating_sub(bfree).saturating_mul(unit),
+        avail: bavail.saturating_mul(unit),
+    }
+}
+
+/// A filesystem in bytes. `avail` is what an unprivileged user can still write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Disk {
+    pub total: u64,
+    pub used: u64,
+    pub avail: u64,
 }
 
 /// Terminal size `(cols, rows)` of stdout; `(80, 24)` when it is not a terminal.
@@ -407,9 +421,9 @@ mod tests {
 
     #[test]
     fn statvfs_root_total_gt_free() {
-        let (total, free) = statvfs("/").expect("statvfs /");
-        assert!(total >= free, "total {total} < free {free}");
-        assert!(free > 0);
+        let d = statvfs("/").expect("statvfs /");
+        assert!(d.total >= d.avail && d.total >= d.used, "{d:?}");
+        assert!(d.avail > 0);
     }
 
     #[test]
@@ -420,20 +434,39 @@ mod tests {
 
     #[test]
     fn statvfs_bytes_saturate_instead_of_overflowing() {
-        assert_eq!(
-            statvfs_bytes(4096, 512, u64::MAX, u64::MAX),
-            (u64::MAX, u64::MAX)
-        );
+        let d = statvfs_bytes(4096, 512, u64::MAX, 0, u64::MAX);
+        assert_eq!((d.total, d.used, d.avail), (u64::MAX, u64::MAX, u64::MAX));
+    }
+
+    #[test]
+    fn used_is_blocks_minus_free_so_reserved_blocks_are_not_used() {
+        // 100 blocks, 30 free, only 25 of them available to us: df says used = 70, avail = 25
+        let d = statvfs_bytes(4096, 0, 100, 30, 25);
+        assert_eq!((d.total, d.used, d.avail), (409_600, 286_720, 102_400));
     }
 
     #[test]
     fn statvfs_bytes_zero_frsize_falls_back_to_bsize() {
-        assert_eq!(statvfs_bytes(0, 4096, 10, 5), (40960, 20480));
+        assert_eq!(
+            statvfs_bytes(0, 4096, 10, 5, 5),
+            Disk {
+                total: 40960,
+                used: 20480,
+                avail: 20480
+            }
+        );
     }
 
     #[test]
     fn statvfs_bytes_both_units_zero_is_zero() {
-        assert_eq!(statvfs_bytes(0, 0, 10, 5), (0, 0));
+        assert_eq!(
+            statvfs_bytes(0, 0, 10, 5, 5),
+            Disk {
+                total: 0,
+                used: 0,
+                avail: 0
+            }
+        );
     }
 
     #[test]
