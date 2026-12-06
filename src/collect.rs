@@ -467,8 +467,8 @@ mod bench {
             for k in &mut io {
                 let _ = k.read(4096, &mut buf);
             }
+            let s = std::fs::read_to_string("/proc/self/stat").unwrap(); // a real stat line
             let t3 = Instant::now();
-            let s = String::from_utf8_lossy(&buf).into_owned();
             for _ in 0..pids.len() {
                 let _ = crate::sample::proc::parse_stat(&s);
             }
