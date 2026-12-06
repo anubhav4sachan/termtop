@@ -23,6 +23,17 @@ pub struct Config {
     pub json: bool,
     pub selftest: Selftest,
     pub help: bool,
+    pub once: bool,
+    pub name: Option<String>,
+    pub disk: String,
+    /// Subtracted from the three load averages (MediaTek idles at ~15).
+    pub load_floor: f64,
+    pub wifi_details: bool,
+    pub gpu: bool,
+    pub all_ifaces: bool,
+    pub version: bool,
+    /// Hidden: the header becomes a counter line (tests/tui_pty.rs reads it).
+    pub selftest_status: bool,
 }
 
 impl Default for Config {
@@ -45,6 +56,15 @@ impl Default for Config {
             json: false,
             selftest: Selftest::None,
             help: false,
+            once: false,
+            name: None,
+            disk: "/data".into(),
+            load_floor: 0.0,
+            wifi_details: false,
+            gpu: false,
+            all_ifaces: false,
+            version: false,
+            selftest_status: false,
         }
     }
 }
@@ -105,13 +125,45 @@ pub fn parse_args(args: &[String]) -> Result<Config, String> {
             "--ping" => c.ping = Some(parse_ping(&value()?)?),
             "--no-cmdline" => c.no_cmdline = true,
             "--json" => c.json = true,
+            "--once" => c.once = true,
+            "--gpu" => c.gpu = true,
+            "--all-ifaces" => c.all_ifaces = true,
+            "--wifi-details" => c.wifi_details = true,
+            "--version" | "-V" => c.version = true,
+            "--name" => c.name = Some(non_empty(flag, value()?)?),
+            "--disk" => c.disk = non_empty(flag, value()?)?,
+            "--load-floor" => {
+                let v = value()?;
+                c.load_floor = v
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|f| f.is_finite() && (0.0..=1000.0).contains(f))
+                    .ok_or_else(|| {
+                        format!("--load-floor needs a number from 0 to 1000, got '{v}'")
+                    })?;
+            }
             "--help" | "-h" => c.help = true,
+            "--selftest-status" => c.selftest_status = true,
             "--selftest-panic" => c.selftest = Selftest::Panic,
             "--selftest-panic-thread" => c.selftest = Selftest::PanicThread,
             _ => return Err(format!("unknown argument '{arg}' (see --help)")),
         }
     }
+    if c.once && c.json {
+        return Err("--once and --json cannot be combined".into());
+    }
+    if c.wifi_details && !c.json {
+        return Err("--wifi-details only applies to --json".into());
+    }
     Ok(c)
+}
+
+fn non_empty(flag: &str, v: String) -> Result<String, String> {
+    if v.trim().is_empty() {
+        Err(format!("{flag} needs a non-empty value"))
+    } else {
+        Ok(v)
+    }
 }
 
 pub const USAGE: &str = "\
@@ -123,7 +175,15 @@ usage: termtop [options]
   --svc name:port,...  services to probe on loopback (empty list turns them off)
   --ping IP:PORT       probe latency to an IP literal (off by default)
   --no-cmdline         never read process command lines
+  --gpu                live Mali GPU counters (static GPU info is always shown)
+  --all-ifaces         also list interfaces that never carried traffic
+  --name NAME          host name shown in the header and --once (default: the system's)
+  --disk PATH          filesystem for the storage line (default /data, falls back to /)
+  --load-floor N       subtract N from the load averages (MediaTek idles at about 15)
+  --once               print a 5-line summary and exit (fast; for .bashrc)
   --json               print one snapshot as JSON and exit
+  --wifi-details       with --json: add SSID and BSSID if Android returns them
+  -V, --version        print the version
   -h, --help           this text
 
 D is 500ms, 2s or a number of seconds.
@@ -221,6 +281,72 @@ mod tests {
             parse(&["--svc", ""]).unwrap().svcs.is_empty(),
             "empty list turns the probes off"
         );
+    }
+
+    #[test]
+    fn new_flags_and_their_defaults() {
+        let d = parse(&[]).unwrap();
+        assert_eq!((d.disk.as_str(), d.load_floor), ("/data", 0.0));
+        assert!(d.name.is_none() && !d.once && !d.gpu && !d.all_ifaces && !d.version);
+        let c = parse(&[
+            "--once",
+            "--name",
+            "motonas",
+            "--disk=/",
+            "--load-floor",
+            "15",
+            "--gpu",
+            "--all-ifaces",
+            "--version",
+        ])
+        .unwrap();
+        assert!(c.once && c.gpu && c.all_ifaces && c.version);
+        assert_eq!(
+            (c.name.as_deref(), c.disk.as_str(), c.load_floor),
+            (Some("motonas"), "/", 15.0)
+        );
+    }
+
+    #[test]
+    fn bad_values_for_new_flags_are_errors() {
+        for bad in [
+            &["--load-floor", "-1"][..],
+            &["--load-floor", "nan"],
+            &["--load-floor", "x"],
+            &["--disk", ""],
+            &["--name", ""],
+            &["--once", "--json"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn wifi_details_flag_is_json_only() {
+        assert!(parse(&["--wifi-details"]).unwrap_err().contains("--json"));
+        assert!(parse(&["--wifi-details", "--once"]).is_err());
+        assert!(parse(&["--wifi-details", "--json"]).unwrap().wifi_details);
+    }
+
+    #[test]
+    fn hidden_selftest_panic_flag_is_accepted() {
+        assert_eq!(
+            parse(&["--selftest-panic"]).unwrap().selftest,
+            Selftest::Panic
+        );
+        assert!(!USAGE.contains("selftest"));
+        for f in [
+            "--once",
+            "--name",
+            "--disk",
+            "--load-floor",
+            "--gpu",
+            "--all-ifaces",
+            "--wifi-details",
+            "--version",
+        ] {
+            assert!(USAGE.contains(f), "{f} missing from --help");
+        }
     }
 
     #[test]

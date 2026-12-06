@@ -31,6 +31,25 @@ pub struct SensorCfg {
     pub svcs: Vec<Svc>,
 }
 
+impl SensorCfg {
+    /// The production sensors: `termux-*` tools from PATH, `ip`, netlink, loopback probes.
+    pub fn from_config(cfg: &crate::cli::Config) -> SensorCfg {
+        let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect();
+        SensorCfg {
+            interval: cfg.sensor_interval,
+            cmd_timeout: Duration::from_secs(5),
+            probe_interval: Duration::from_secs(5),
+            probe_timeout: Duration::from_secs(2),
+            battery_cmd: argv(&["termux-battery-status"]),
+            wifi_cmd: argv(&["termux-wifi-connectioninfo"]),
+            addr_cmd: argv(&["ip", "-o", "addr"]),
+            use_netlink: true,
+            ping: cfg.ping,
+            svcs: cfg.svcs.clone(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Shared {
     /// Finalised by the battery thread (which owns the ETA average), so a fast UI tick cannot
@@ -78,14 +97,18 @@ fn argv(v: &[String]) -> Vec<&str> {
 }
 
 /// `run_cmd` then parse; `None` (shown as n/a) when the command or the parse fails.
-fn run_parse<T>(cmd: &[String], timeout: Duration, parse: impl Fn(&str) -> Option<T>) -> Option<T> {
+pub(crate) fn run_parse<T>(
+    cmd: &[String],
+    timeout: Duration,
+    parse: impl Fn(&str) -> Option<T>,
+) -> Option<T> {
     let out = run_cmd(&argv(cmd), timeout)?;
     parse(&String::from_utf8_lossy(&out))
 }
 
 /// Addresses without a fork: `RTM_GETLINK` for names, then `RTM_GETADDR`. If the kernel
 /// refuses either, fall back to `ip -o addr`.
-fn read_addrs(cfg: &SensorCfg) -> Option<Vec<Addr>> {
+pub(crate) fn read_addrs(cfg: &SensorCfg) -> Option<Vec<Addr>> {
     if cfg.use_netlink {
         let links = netlink_dump(crate::net::netlink::DumpKind::Links).ok();
         let addrs = netlink_dump(crate::net::netlink::DumpKind::Addrs).ok();
@@ -99,7 +122,7 @@ fn read_addrs(cfg: &SensorCfg) -> Option<Vec<Addr>> {
     })
 }
 
-fn read_services(cfg: &SensorCfg) -> Vec<(Svc, ProbeResult)> {
+pub(crate) fn read_services(cfg: &SensorCfg) -> Vec<(Svc, ProbeResult)> {
     let lo = IpAddr::V4(Ipv4Addr::LOCALHOST);
     cfg.svcs
         .iter()
@@ -188,6 +211,7 @@ impl Sensors {
         )
     }
 
+    #[cfg(test)]
     /// Run every job now (after a pause or resume) instead of waiting out its interval.
     pub fn kick(&self) {
         lock(&self.wake.ctl).kicks += 1;

@@ -1,20 +1,22 @@
 //! The event loop: one thread polls stdin and the signal pipe, samples on a timer and redraws.
 //! Everything that decides something lives in `controls`, `kill` and the samplers; this file
-//! only moves bytes. The frame is a placeholder until the panels arrive (Task 12).
+//! only moves bytes; `collect` fills the state and `view::panels` draws it.
 
 use crate::cli::Config;
-use crate::controls::{Effect, Mode, Ui};
+use crate::collect::{netlink_links, Collector, LinkSource};
+use crate::controls::Effect;
+use crate::gpu::{self, GpuOpen};
 use crate::input::{parse_keys, Key, KeyState};
 use crate::kill::send_kill;
-use crate::net::sensors::{SensorCfg, Sensors, Shared};
+use crate::net::sensors::SensorCfg;
 use crate::out::{self, WriteError};
-use crate::sample::proc::{Proc, ProcSampler};
+use crate::snapshot::Sources;
 use crate::sys;
-use crate::view::text::{clean, trunc};
+use crate::view::panels::frame;
+use crate::view::state::State;
 use std::io;
 use std::os::fd::RawFd;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// How long a lone ESC waits to see whether it starts an arrow key.
@@ -25,69 +27,61 @@ const ENTER: &[u8] = b"\x1b[?1049h\x1b[?25l";
 
 pub struct App {
     proc_root: PathBuf,
-    procs: ProcSampler,
-    list: Vec<Proc>,
-    ui: Ui,
-    sensors: Sensors,
-    _shared: Arc<Shared>,
+    col: Collector,
+    st: State,
     interval: Duration,
-    ticks: u64,
     me: u32,
+    buf: Vec<u8>,
+    /// The terminal changed size: wipe it once before the next frame.
+    clear: bool,
 }
 
-/// The default sensors: the `termux-*` tools from PATH, `ip`, netlink and the loopback probes.
 pub fn sensor_cfg(cfg: &Config) -> SensorCfg {
-    let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect();
-    SensorCfg {
-        interval: cfg.sensor_interval,
-        cmd_timeout: Duration::from_secs(5),
-        probe_interval: Duration::from_secs(5),
-        probe_timeout: Duration::from_secs(2),
-        battery_cmd: argv(&["termux-battery-status"]),
-        wifi_cmd: argv(&["termux-wifi-connectioninfo"]),
-        addr_cmd: argv(&["ip", "-o", "addr"]),
-        use_netlink: true,
-        ping: cfg.ping,
-        svcs: cfg.svcs.clone(),
-    }
+    SensorCfg::from_config(cfg)
 }
 
 impl App {
-    pub fn new(cfg: &Config, proc_root: &Path, procs: ProcSampler, sc: SensorCfg) -> App {
-        let (sensors, shared) = Sensors::spawn(sc);
+    pub fn new(
+        cfg: &Config,
+        src: Sources,
+        sc: SensorCfg,
+        links: LinkSource,
+        gpu_open: GpuOpen,
+    ) -> App {
+        let proc_root = src.proc_root.clone();
+        let (col, st) = Collector::new(cfg, src, sc, links, gpu_open);
         App {
-            proc_root: proc_root.to_path_buf(),
-            procs,
-            list: Vec::new(),
-            ui: Ui::new(),
-            sensors,
-            _shared: shared,
+            proc_root,
+            col,
+            st,
             interval: cfg.interval,
-            ticks: 0,
             me: std::process::id(),
+            buf: Vec::new(),
+            clear: true,
         }
     }
 
-    /// Samples the process list. Nothing is read while paused.
+    /// Samples everything. Nothing is read while paused.
     pub fn on_tick(&mut self, now: Instant) {
-        if self.ui.paused {
+        if self.st.ui.paused {
             return;
         }
-        self.list = self.procs.sample(now);
-        self.ui.table.update(&self.list);
-        self.ticks += 1;
+        self.col.tick(now, &mut self.st);
     }
 
     /// Applies one key; `Some(code)` means exit now.
     fn on_key(&mut self, key: Key, now: Instant) -> Option<i32> {
-        match self.ui.handle(key, &self.list, self.me, &self.proc_root) {
+        match self
+            .st
+            .ui
+            .handle(key, &self.st.procs, self.me, &self.proc_root)
+        {
             Effect::None => {}
             Effect::Quit => return Some(0),
-            Effect::Paused(true) => self.sensors.set_paused(true),
+            Effect::Paused(true) => self.col.set_paused(true),
             Effect::Paused(false) => {
-                // Rates over the pause would be averages of nothing: start a fresh baseline.
-                self.procs.reset();
-                self.sensors.set_paused(false);
+                // `set_paused(false)` takes fresh baselines: a pause is not a rate window
+                self.col.set_paused(false);
                 self.on_tick(now);
             }
             Effect::Kill { target, sig } => {
@@ -96,7 +90,7 @@ impl App {
                 } else {
                     "SIGTERM"
                 };
-                self.ui.status = match send_kill(&self.proc_root, &target, sig) {
+                self.st.ui.status = match send_kill(&self.proc_root, &target, sig) {
                     Ok(()) => format!("sent {name} to {} ({})", target.pid, target.name),
                     Err(e) => e,
                 };
@@ -106,61 +100,20 @@ impl App {
         None
     }
 
-    fn frame(&self, cols: u16, rows: u16) -> Vec<u8> {
-        let known = self.list.iter().filter(|p| p.cpu_pct.is_some()).count();
-        let mut lines = vec![
-            format!(
-                "termtop {cols}x{rows} tick={} procs={} cpu={known} paused={}",
-                self.ticks,
-                self.list.len(),
-                u8::from(self.ui.paused)
-            ),
-            match &self.ui.mode {
-                Mode::Filter => format!("filter: {}_", self.ui.table.filter()),
-                Mode::Kill(k) if k.need_name => {
-                    format!("type '{}' to confirm: {}_", k.target.name, k.typed)
-                }
-                Mode::Kill(k) => format!("kill {} ({})? [y/N]", k.target.name, k.target.pid),
-                Mode::Normal if !self.ui.status.is_empty() => self.ui.status.clone(),
-                Mode::Normal => {
-                    "q quit  space pause  c m p i sort  t tree  / filter  k K kill".into()
-                }
-            },
-        ];
-        let room = usize::from(rows).saturating_sub(lines.len());
-        for r in self.ui.table.rows(&self.list).iter().take(room) {
-            let p = &self.list[r.idx];
-            let cpu = p.cpu_pct.map_or("-".to_string(), |c| format!("{c:.1}"));
-            let mark = if Some(p.pid) == self.ui.table.selected() {
-                '>'
-            } else {
-                ' '
-            };
-            let indent = " ".repeat(usize::from(r.depth));
-            lines.push(format!(
-                "{mark}{:>7} {indent}{} {cpu}% {}M",
-                p.pid,
-                p.name,
-                p.rss_kb / 1024
-            ));
+    /// The bytes of the next frame for a `cols`×`rows` terminal, in `self.buf`.
+    fn compose(&mut self, cols: u16, rows: u16) {
+        (self.st.cols, self.st.rows) = (cols, rows);
+        self.buf.clear();
+        if std::mem::take(&mut self.clear) {
+            self.buf.extend_from_slice(b"\x1b[2J");
         }
-        lines.truncate(usize::from(rows));
-        let mut out = String::new();
-        for (i, l) in lines.iter().enumerate() {
-            let l = trunc(&clean(l), usize::from(cols));
-            out.push_str(&format!("\x1b[{};1H{l}\x1b[K", i + 1));
-        }
-        // Clear what is below, but never address a row past the screen: it would clamp onto
-        // the last line drawn and erase it.
-        if lines.len() < usize::from(rows) {
-            out.push_str(&format!("\x1b[{};1H\x1b[J", lines.len() + 1));
-        }
-        out.into_bytes()
+        frame(&self.st, cols, rows, &mut self.buf);
     }
 
-    fn draw(&self) -> Result<(), WriteError> {
+    fn draw(&mut self) -> Result<(), WriteError> {
         let (cols, rows) = sys::win_size();
-        out::write_all(&mut io::stdout(), &self.frame(cols, rows))
+        self.compose(cols, rows);
+        out::write_all(&mut io::stdout(), &self.buf)
     }
 
     /// Runs until the user quits, stdin or stdout goes away, or a terminating signal arrives.
@@ -171,7 +124,7 @@ impl App {
         let mut dirty = true;
         loop {
             let now = Instant::now();
-            let tick_wait = if self.ui.paused {
+            let tick_wait = if self.st.ui.paused {
                 -1
             } else {
                 next_tick
@@ -192,7 +145,10 @@ impl App {
             if ready[1] {
                 match drain_signals(sig_fd) {
                     Signals::Exit(code) => return code,
-                    Signals::Resize => dirty = true,
+                    Signals::Resize => {
+                        dirty = true;
+                        self.clear = true;
+                    }
                     Signals::None => {}
                 }
             }
@@ -208,14 +164,14 @@ impl App {
             } else if keys.has_pending() && !ready[1] && wait == ESC_WAIT_MS {
                 pressed = parse_keys(&[], &mut keys);
             }
-            let was_paused = self.ui.paused;
+            let was_paused = self.st.ui.paused;
             for k in pressed {
                 dirty = true;
                 if let Some(code) = self.on_key(k, Instant::now()) {
                     return code;
                 }
             }
-            if was_paused && !self.ui.paused {
+            if was_paused && !self.st.ui.paused {
                 next_tick = Instant::now() + self.interval; // `on_key` just took the baseline
             }
             let now = Instant::now();
@@ -279,10 +235,15 @@ pub fn run(cfg: &Config) -> i32 {
     };
     let code = match out::write_all(&mut io::stdout(), ENTER) {
         Ok(()) => {
-            let root = Path::new("/proc");
-            let mut app = App::new(cfg, root, ProcSampler::new(root), sensor_cfg(cfg));
+            let mut app = App::new(
+                cfg,
+                Sources::real(),
+                sensor_cfg(cfg),
+                netlink_links(),
+                gpu::open(),
+            );
             let code = app.run_loop(sig_fd);
-            app.sensors.stop();
+            app.col.stop();
             code
         }
         Err(WriteError::Closed) => 0,
@@ -297,7 +258,7 @@ mod tests {
     use super::*;
 
     fn fixtures() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/proc")
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
     }
 
     fn app() -> App {
@@ -308,16 +269,17 @@ mod tests {
         }
         sc.use_netlink = false;
         sc.svcs.clear();
-        App::new(
-            &cfg,
-            &fixtures(),
-            ProcSampler::with_units(&fixtures(), 100, 4),
-            sc,
-        )
+        let src = Sources {
+            cpu_root: fixtures().join("cpu"),
+            proc_stat: None,
+            proc_root: fixtures().join("proc"),
+            meminfo: fixtures().join("meminfo"),
+        };
+        App::new(&cfg, src, sc, Box::new(Vec::new), GpuOpen::Absent)
     }
 
     fn known(a: &App) -> usize {
-        a.list.iter().filter(|p| p.cpu_pct.is_some()).count()
+        a.st.procs.iter().filter(|p| p.cpu_pct.is_some()).count()
     }
 
     #[test]
@@ -325,11 +287,11 @@ mod tests {
         let mut a = app();
         let t = Instant::now();
         a.on_tick(t);
-        assert_eq!((a.ticks, a.list.len()), (1, 2));
+        assert_eq!((a.st.ticks, a.st.procs.len()), (1, 2));
         a.on_key(Key::Char(' '), t);
         a.on_tick(t + Duration::from_secs(1));
-        assert_eq!(a.ticks, 1, "no sample while paused");
-        a.sensors.stop();
+        assert_eq!(a.st.ticks, 1, "no sample while paused");
+        a.col.stop();
     }
 
     #[test]
@@ -339,12 +301,22 @@ mod tests {
         a.on_tick(t);
         a.on_tick(t + Duration::from_secs(1));
         assert_eq!(known(&a), 2, "two samples give rates");
+        assert!(a.col.cpu_has_baseline());
         a.on_key(Key::Char(' '), t + Duration::from_secs(2));
         a.on_key(Key::Char(' '), t + Duration::from_secs(60));
-        assert_eq!(known(&a), 0, "the first sample after a pause has no rates");
+        assert_eq!(
+            known(&a),
+            0,
+            "the first sample after a pause has no process rates"
+        );
         a.on_tick(t + Duration::from_secs(61));
-        assert_eq!(known(&a), 2);
-        a.sensors.stop();
+        assert_eq!(known(&a), 2, "key-resume already took the new baseline");
+        // the collector itself, without the key's immediate tick
+        assert!(a.col.cpu_has_baseline());
+        a.col.set_paused(true);
+        a.col.set_paused(false);
+        assert!(!a.col.cpu_has_baseline(), "the CPU sampler starts over too");
+        a.col.stop();
     }
 
     #[test]
@@ -353,32 +325,37 @@ mod tests {
         let t = Instant::now();
         assert_eq!(a.on_key(Key::Char('t'), t), None);
         assert_eq!(a.on_key(Key::Char('q'), t), Some(0));
-        a.sensors.stop();
+        a.col.stop();
     }
 
     #[test]
-    fn frame_never_exceeds_the_terminal_and_has_no_controls() {
+    fn the_tick_fills_the_state_the_panels_read() {
         let mut a = app();
         a.on_tick(Instant::now());
-        a.ui.status = "bad \x1b]0;pwn\x07 status".into();
-        for (c, r) in [(80, 24), (20, 8), (40, 3), (5, 1)] {
-            let f = String::from_utf8(a.frame(c, r)).unwrap();
-            assert_eq!(
-                f.matches("\x1b[").count(),
-                f.matches('\x1b').count(),
-                "only CSI: {f:?}"
-            );
-            assert!(!f.contains('\x07'));
-            let rows_used: Vec<usize> = f
-                .split("\x1b[")
-                .filter_map(|s| s.split_once(";1H")?.0.parse().ok())
-                .collect();
-            assert!(
-                rows_used.iter().all(|&y| (1..=usize::from(r)).contains(&y)),
-                "{c}x{r}: {rows_used:?}"
-            );
-            assert!(!rows_used.is_empty(), "{c}x{r} draws something");
-        }
-        a.sensors.stop();
+        assert_eq!(a.st.mem.total_kb, 5_745_172);
+        assert_eq!(a.st.cpu.as_ref().unwrap().cores.len(), 3);
+        assert!(a.st.uptime_s.is_some());
+        assert!(!a.st.host.is_empty());
+        assert!(a.st.ui.table.selected().is_some());
+        a.col.stop();
+    }
+
+    #[test]
+    fn a_resize_wipes_the_screen_once_and_no_more() {
+        let mut a = app();
+        a.on_tick(Instant::now());
+        a.compose(80, 24);
+        assert!(a.buf.starts_with(b"\x1b[2J"), "first frame wipes");
+        a.compose(80, 24);
+        assert!(!a.buf.starts_with(b"\x1b[2J"), "later frames do not");
+        a.clear = true;
+        a.compose(100, 30);
+        assert!(a.buf.starts_with(b"\x1b[2J"));
+        assert_eq!(
+            (a.st.cols, a.st.rows),
+            (100, 30),
+            "panels see the real size"
+        );
+        a.col.stop();
     }
 }

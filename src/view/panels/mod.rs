@@ -1,0 +1,528 @@
+//! The boxes of the main screen. Each panel is a pure function of [`State`] that returns
+//! exactly `h` lines, none wider than `w`; [`frame`] lays them out and draws the borders.
+
+mod cpu;
+mod gpu;
+mod mem;
+mod net;
+mod procs;
+
+pub use cpu::cpu_panel;
+pub use gpu::gpu_panel;
+pub use mem::mem_panel;
+pub use net::net_panel;
+pub use procs::proc_panel;
+
+use super::fmt;
+use super::layout::{layout, BoxKind, BoxSpec, Detail, LayoutOpts, Mode};
+use super::state::State;
+use super::text::{clean, pad, trunc, visible_width};
+use crate::controls::Mode as Input;
+
+/// Wraps `s` in an SGR colour when colours are on.
+fn paint(on: bool, code: &str, s: &str) -> String {
+    if on {
+        format!("\x1b[{code}m{s}\x1b[0m")
+    } else {
+        s.to_string()
+    }
+}
+
+/// Green below 50, yellow below 80, red above.
+fn heat(pct: f32) -> &'static str {
+    match pct {
+        p if p < 50.0 => "32",
+        p if p < 80.0 => "33",
+        _ => "31",
+    }
+}
+
+const EIGHTHS: [char; 7] = ['▏', '▎', '▍', '▌', '▋', '▊', '▉'];
+
+/// A horizontal bar `w` cells wide; `pct` is clamped to 0-100.
+fn bar(st: &State, pct: f32, w: usize) -> String {
+    if w == 0 {
+        return String::new();
+    }
+    let pct = if pct.is_nan() {
+        0.0
+    } else {
+        pct.clamp(0.0, 100.0)
+    };
+    let eighths = (pct / 100.0 * w as f32 * 8.0).round() as usize;
+    let (full, part) = (eighths / 8, eighths % 8);
+    let mut s = "█".repeat(full);
+    if part > 0 {
+        s.push(EIGHTHS[part - 1]);
+    }
+    let used = visible_width(&s);
+    let filled = paint(st.color, heat(pct), &s);
+    filled + &" ".repeat(w.saturating_sub(used))
+}
+
+/// Exactly `h` lines, each cut to `w` columns (missing lines are empty).
+fn fit(mut lines: Vec<String>, w: usize, h: usize) -> Vec<String> {
+    lines.truncate(h);
+    let mut out: Vec<String> = lines.iter().map(|l| trunc(l, w)).collect();
+    out.resize(h, String::new());
+    out
+}
+
+/// One text line from the pieces that fit, widest-priority first: pieces are added in order
+/// until the next would not fit.
+fn join_fitting(parts: &[String], sep: &str, w: usize) -> String {
+    let mut out = String::new();
+    for p in parts.iter().filter(|p| !p.is_empty()) {
+        let next = if out.is_empty() {
+            p.clone()
+        } else {
+            format!("{out}{sep}{p}")
+        };
+        if visible_width(&next) > w {
+            break;
+        }
+        out = next;
+    }
+    out
+}
+
+fn battery_text(st: &State) -> Option<String> {
+    let b = st.battery.as_ref()?;
+    let pct = b.pct?;
+    let mut s = format!("bat {pct}%");
+    if b.charging {
+        s += " chg";
+    }
+    if let Some(w) = b.watts {
+        s += &format!(" {w:.1}W");
+    }
+    Some(s)
+}
+
+/// The top line: host, clock, uptime, Tailscale, Wi-Fi, battery. When it does not fit, the
+/// least important pieces (Wi-Fi first, then uptime, ...) are dropped, never cut mid-word.
+pub fn header(st: &State, w: usize, h: usize) -> Vec<String> {
+    if st.debug_header {
+        let known = st.procs.iter().filter(|p| p.cpu_pct.is_some()).count();
+        let line = format!(
+            "termtop {}x{} tick={} procs={} cpu={known} paused={}",
+            st.cols,
+            st.rows,
+            st.ticks,
+            st.procs.len(),
+            u8::from(st.ui.paused)
+        );
+        return fit(vec![line], w, h);
+    }
+    // (drop order: higher goes first, text)
+    let mut parts: Vec<(u8, String)> = vec![
+        (9, "termtop".into()),
+        (9, clean(&st.host)),
+        (9, fmt::clock(st.unix_now, st.utc_offset_s)),
+    ];
+    if let Some(up) = st.uptime_s {
+        parts.push((3, format!("up {}", fmt::uptime_short(up))));
+    }
+    parts.push((
+        2,
+        format!("ts:{}", if st.tailscale { "up" } else { "down" }),
+    ));
+    if let Some(r) = st.wifi.as_ref().and_then(|w| w.rssi_dbm) {
+        parts.push((4, format!("wifi {r}dBm")));
+    }
+    if let Some(b) = battery_text(st) {
+        parts.push((1, b));
+    }
+    if st.ui.paused {
+        parts.push((0, "PAUSED".into()));
+    }
+    let width = |p: &[(u8, String)]| p.iter().map(|x| visible_width(&x.1) + 2).sum::<usize>();
+    while width(&parts) > w + 2 && parts.iter().any(|p| p.0 < 9) {
+        let drop = parts
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.0 < 9)
+            .max_by_key(|(_, p)| p.0)
+            .map(|(i, _)| i);
+        if let Some(i) = drop {
+            parts.remove(i);
+        }
+    }
+    let text: Vec<String> = parts.into_iter().map(|p| p.1).collect();
+    let line = text.join("  ");
+    fit(vec![paint(st.color, "1", &line)], w, h)
+}
+
+fn proc_title(st: &State) -> String {
+    use crate::input::Sort;
+    let sort = match st.ui.table.sort {
+        Sort::Cpu => "cpu",
+        Sort::Mem => "mem",
+        Sort::Pid => "pid",
+        Sort::Io => "io",
+    };
+    let mut t = format!("PROC · sort {sort}");
+    if st.ui.table.tree {
+        t += " · tree";
+    }
+    if !st.ui.table.filter().is_empty() {
+        t += &format!(" · /{}", clean(st.ui.table.filter()));
+    }
+    t
+}
+
+fn title(kind: BoxKind, st: &State) -> String {
+    match kind {
+        BoxKind::Header => String::new(),
+        BoxKind::Cpu => match st.cpu.as_ref().and_then(|c| c.total_pct) {
+            Some(p) if st.cpu.as_ref().is_some_and(|c| c.method == "cpuidle") => {
+                format!("CPU ~{p:.0}%")
+            }
+            Some(p) => format!("CPU {p:.0}%"),
+            None => "CPU".into(),
+        },
+        BoxKind::Gpu => match crate::snapshot::gpu_name(&st.gpu) {
+            Some(n) => format!("GPU {}", clean(n)),
+            None => "GPU".into(),
+        },
+        BoxKind::Mem => "MEM".into(),
+        BoxKind::Net => match st.visible_ifaces().len() {
+            0 | 1 => "NET".into(),
+            n => format!("NET · {} of {n} · n cycles", st.ui.iface_sel % n + 1),
+        },
+        BoxKind::Proc => proc_title(st),
+    }
+}
+
+/// Text on a box's bottom border. The process box says it only lists this user's processes
+/// (Android hides the rest) and doubles as the prompt line for filter and kill.
+pub fn footer(kind: BoxKind, st: &State) -> Option<String> {
+    if kind != BoxKind::Proc {
+        return None;
+    }
+    Some(match &st.ui.mode {
+        Input::Filter => format!("filter: {}_", clean(st.ui.table.filter())),
+        Input::Kill(k) if k.need_name => {
+            format!(
+                "type '{}' to confirm: {}_",
+                clean(&k.target.name),
+                clean(&k.typed)
+            )
+        }
+        Input::Kill(k) => format!("kill {} ({})? [y/N]", clean(&k.target.name), k.target.pid),
+        Input::Normal if !st.ui.status.is_empty() => clean(&st.ui.status),
+        Input::Normal => {
+            "own UID only · q quit  space pause  c m p i sort  / filter  k K kill  t tree  n net"
+                .into()
+        }
+    })
+}
+
+/// A rounded box of exactly `w`×`h` cells around `inner` (already `w-2` wide, `h-2` tall).
+fn boxed(title: &str, footer: Option<&str>, inner: &[String], w: usize, h: usize) -> Vec<String> {
+    let edge = |l: char, text: &str, r: char| {
+        let room = w.saturating_sub(2);
+        let t = if text.is_empty() || room < 5 {
+            String::new()
+        } else {
+            format!(" {} ", trunc(&clean(text), room - 4))
+        };
+        format!(
+            "{l}{t}{}{r}",
+            "─".repeat(room.saturating_sub(visible_width(&t)))
+        )
+    };
+    let mut out = vec![edge('┌', title, '┐')];
+    for i in 0..h.saturating_sub(2) {
+        let line = inner.get(i).map_or("", String::as_str);
+        out.push(format!("│{}│", pad(&trunc(line, w - 2), w - 2)));
+    }
+    out.push(edge('└', footer.unwrap_or(""), '┘'));
+    out
+}
+
+fn collapsed_label(kind: BoxKind) -> &'static str {
+    match kind {
+        BoxKind::Cpu => "CPU ",
+        BoxKind::Gpu => "GPU ",
+        BoxKind::Mem => "MEM ",
+        BoxKind::Net => "NET ",
+        _ => "",
+    }
+}
+
+fn panel(kind: BoxKind, st: &State, w: usize, h: usize) -> Vec<String> {
+    match kind {
+        BoxKind::Header => header(st, w, h),
+        BoxKind::Cpu => cpu_panel(st, w, h),
+        BoxKind::Gpu => gpu_panel(st, w, h),
+        BoxKind::Mem => mem_panel(st, w, h),
+        BoxKind::Net => net_panel(st, w, h),
+        BoxKind::Proc => proc_panel(st, w, h),
+    }
+}
+
+/// The lines of one box, each exactly `b.w` columns wide.
+fn render_box(st: &State, b: &BoxSpec, detail: &Detail) -> Vec<String> {
+    let (w, h) = (usize::from(b.w), usize::from(b.h));
+    match b.kind {
+        BoxKind::Header => fit(header(st, w, h), w, h)
+            .into_iter()
+            .map(|l| pad(&l, w))
+            .collect(),
+        k if detail.collapsed && k != BoxKind::Proc => {
+            let label = collapsed_label(k);
+            let body = panel(k, st, w.saturating_sub(label.len()), h);
+            body.into_iter()
+                .map(|l| pad(&trunc(&format!("{label}{l}"), w), w))
+                .collect()
+        }
+        k => {
+            let inner = panel(k, st, w.saturating_sub(2), h.saturating_sub(2));
+            boxed(&title(k, st), footer(k, st).as_deref(), &inner, w, h)
+        }
+    }
+}
+
+/// Appends the full screen for `cols`×`rows` to `out`: every line is positioned and exactly
+/// as wide as its box, so nothing needs clearing unless the terminal is too small to draw.
+pub fn frame(st: &State, cols: u16, rows: u16, out: &mut Vec<u8>) {
+    let lay = layout(
+        cols,
+        rows,
+        &LayoutOpts {
+            cores: st.core_count().max(1),
+        },
+    );
+    if lay.mode == Mode::TooSmall {
+        out.extend_from_slice(b"\x1b[2J\x1b[1;1Htermtop: terminal too small");
+        return;
+    }
+    for b in &lay.boxes {
+        for (i, line) in render_box(st, b, &lay.detail).iter().enumerate() {
+            out.extend_from_slice(
+                format!("\x1b[{};{}H{line}", b.y + i as u16 + 1, b.x + 1).as_bytes(),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::view::state::demo;
+
+    #[test]
+    fn header_shows_host_uptime_tailscale_battery() {
+        let l = header(&demo::state(), 100, 1);
+        assert_eq!(l.len(), 1);
+        for want in [
+            "termtop",
+            "motonas",
+            "14:02",
+            "up 18h",
+            "ts:up",
+            "wifi -52dBm",
+            "bat 87% 0.2W",
+        ] {
+            assert!(l[0].contains(want), "{want} in {:?}", l[0]);
+        }
+        let mut st = demo::state();
+        st.tailscale = false;
+        st.ui.paused = true;
+        let l = header(&st, 100, 1);
+        assert!(l[0].contains("ts:down") && l[0].contains("PAUSED"), "{l:?}");
+    }
+
+    #[test]
+    fn header_drops_the_least_important_pieces_first() {
+        let st = demo::state();
+        let mid = header(&st, 48, 1);
+        assert!(
+            mid[0].contains("bat 87%") && !mid[0].contains("wifi"),
+            "{mid:?}"
+        );
+        let tiny = header(&st, 24, 1);
+        assert!(
+            tiny[0].contains("termtop") && tiny[0].contains("motonas"),
+            "{tiny:?}"
+        );
+        assert!(visible_width(&tiny[0]) <= 24);
+    }
+
+    /// Every ESC in `s` starts a colour code (`ESC [ digits/; m`) and nothing else.
+    fn only_sgr(s: &str) -> bool {
+        let mut it = s.chars();
+        while let Some(c) = it.next() {
+            if c == '\x1b' {
+                if it.next() != Some('[') {
+                    return false;
+                }
+                loop {
+                    match it.next() {
+                        Some('m') => break,
+                        Some(d) if d.is_ascii_digit() || d == ';' => {}
+                        _ => return false,
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    #[test]
+    fn every_panel_fits_width_at_40_60_80_120() {
+        let mut hostile = demo::state();
+        hostile.host = "ho\x1b]0;st\u{9b}名前名前名前".into();
+        hostile.procs[0].name = "名前名前名前名前名前名前".into();
+        hostile.ifaces[0].name = "wl\x1b[2Jan0".into();
+        hostile.color = true;
+        hostile.ui.table.update(&hostile.procs);
+        for st in [demo::state(), hostile] {
+            for w in [40usize, 60, 80, 120] {
+                for h in [0usize, 1, 2, 3, 5, 8, 12] {
+                    type P = fn(&State, usize, usize) -> Vec<String>;
+                    let panels: [(&str, P); 6] = [
+                        ("header", header),
+                        ("cpu", cpu_panel),
+                        ("gpu", gpu_panel),
+                        ("mem", mem_panel),
+                        ("net", net_panel),
+                        ("proc", proc_panel),
+                    ];
+                    for (name, f) in panels {
+                        let l = f(&st, w, h);
+                        assert_eq!(l.len(), h, "{name} {w}x{h}");
+                        for line in &l {
+                            assert!(visible_width(line) <= w, "{name} {w}x{h}: {line:?}");
+                            assert!(only_sgr(line), "{name}: stray escape: {line:?}");
+                            assert!(!line.contains('\u{9b}'), "{name}: {line:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A tiny terminal: applies `ESC[r;cH` moves and text, skipping colour codes.
+    fn paint_screen(out: &[u8], cols: usize, rows: usize) -> Vec<Vec<Option<char>>> {
+        let s = String::from_utf8_lossy(out).into_owned();
+        let mut grid = vec![vec![None; cols]; rows];
+        let (mut r, mut c) = (0usize, 0usize);
+        let mut it = s.chars().peekable();
+        while let Some(ch) = it.next() {
+            if ch == '\x1b' {
+                assert_eq!(it.next(), Some('['), "only CSI sequences");
+                let mut body = String::new();
+                let fin = loop {
+                    let x = it.next().expect("unterminated escape");
+                    if x.is_ascii_alphabetic() {
+                        break x;
+                    }
+                    body.push(x);
+                };
+                if fin == 'H' {
+                    let (a, b) = body.split_once(';').expect("row;col");
+                    r = a.parse::<usize>().unwrap() - 1;
+                    c = b.parse::<usize>().unwrap() - 1;
+                    assert!(r < rows && c < cols, "cursor move off screen: {body}");
+                } else {
+                    assert_eq!(fin, 'm', "only SGR and cursor moves: {fin} {body}");
+                }
+            } else {
+                assert!(r < rows && c < cols, "text off screen at {r},{c}: {ch:?}");
+                grid[r][c] = Some(ch);
+                c += 1;
+            }
+        }
+        grid
+    }
+
+    #[test]
+    fn frame_covers_the_whole_screen_at_every_size() {
+        let mut st = demo::state();
+        st.color = true;
+        for (cols, rows) in [
+            (120, 50),
+            (100, 40),
+            (100, 24),
+            (80, 24),
+            (80, 40),
+            (60, 24),
+            (40, 20),
+            (40, 14),
+            (30, 12),
+            (20, 12),
+            (80, 12),
+        ] {
+            let mut out = Vec::new();
+            frame(&st, cols, rows, &mut out);
+            let grid = paint_screen(&out, usize::from(cols), usize::from(rows));
+            for (y, row) in grid.iter().enumerate() {
+                assert!(
+                    row.iter().all(Option::is_some),
+                    "{cols}x{rows}: row {y} has holes: {:?}",
+                    row.iter().map(|c| c.unwrap_or('·')).collect::<String>()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn frame_at_80x24_has_header_cores_memory_and_five_processes() {
+        let st = demo::state();
+        let mut out = Vec::new();
+        frame(&st, 80, 24, &mut out);
+        let grid = paint_screen(&out, 80, 24);
+        let text: Vec<String> = grid
+            .iter()
+            .map(|r| r.iter().map(|c| c.unwrap()).collect())
+            .collect();
+        assert!(text[0].contains("motonas"), "{}", text[0]);
+        for want in [
+            "CPU", "c0 ", "c7 ", "GPU", "MEM", "used", "PROC", "PID", "termtop",
+        ] {
+            assert!(
+                text.iter().any(|l| l.contains(want)),
+                "{want} missing:\n{}",
+                text.join("\n")
+            );
+        }
+        let rows_with_pid = text
+            .iter()
+            .filter(|l| l.contains("sshd-session") || l.contains("bash") || l.contains("termtop"))
+            .count();
+        assert!(rows_with_pid >= 4, "{rows_with_pid}");
+        assert!(
+            text[23].starts_with("└")
+                && text[23].contains("own UID only · q quit  space pause  c m p i sort"),
+            "{}",
+            text[23]
+        );
+        assert!(
+            text.iter().all(|l| !l.contains("cmdline")),
+            "no detail line at 80x24"
+        );
+    }
+
+    #[test]
+    fn too_small_says_so_and_draws_nothing_else() {
+        let mut out = Vec::new();
+        frame(&demo::state(), 19, 30, &mut out);
+        let s = String::from_utf8(out).unwrap();
+        assert!(s.contains("too small") && !s.contains('┌'), "{s:?}");
+    }
+
+    #[test]
+    fn prompts_replace_the_footer() {
+        use crate::controls::Mode;
+        let mut st = demo::state();
+        st.ui.mode = Mode::Filter;
+        st.ui.table.push_filter('x');
+        assert_eq!(footer(BoxKind::Proc, &st).unwrap(), "filter: x_");
+        st.ui.mode = Mode::Normal;
+        st.ui.status = "kill cancelled".into();
+        assert_eq!(footer(BoxKind::Proc, &st).unwrap(), "kill cancelled");
+        assert!(proc_title(&st).contains("/x"), "{}", proc_title(&st));
+    }
+}

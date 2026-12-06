@@ -38,6 +38,8 @@ pub struct Ui {
     pub paused: bool,
     /// One-line message for the footer (kill refused, cancelled, ...).
     pub status: String,
+    /// Which visible network interface the net box shows (`n` advances it; wraps at draw time).
+    pub iface_sel: usize,
 }
 
 impl Ui {
@@ -47,6 +49,7 @@ impl Ui {
             mode: Mode::Normal,
             paused: false,
             status: String::new(),
+            iface_sel: 0,
         }
     }
 
@@ -75,6 +78,7 @@ impl Ui {
             Key::Char('i') => self.table.sort = Sort::Io,
             Key::Char('t') => self.table.tree = !self.table.tree,
             Key::Char('/') => self.mode = Mode::Filter,
+            Key::Char('n') => self.iface_sel = self.iface_sel.wrapping_add(1),
             Key::Char(c @ ('k' | 'K')) => {
                 let sig = if c == 'k' {
                     libc::SIGTERM
@@ -231,6 +235,15 @@ mod tests {
             feed(&mut ui, &[], &[Key::Char(c)]);
             assert_eq!(ui.table.sort, s, "{c}");
         }
+    }
+
+    #[test]
+    fn n_cycles_the_interface_and_is_text_while_filtering() {
+        let mut ui = Ui::new();
+        feed(&mut ui, &[], &[Key::Char('n'), Key::Char('n')]);
+        assert_eq!(ui.iface_sel, 2);
+        feed(&mut ui, &[], &[Key::Char('/'), Key::Char('n')]);
+        assert_eq!((ui.iface_sel, ui.table.filter()), (2, "n"));
     }
 
     #[test]

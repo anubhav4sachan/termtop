@@ -96,6 +96,7 @@ impl RawMode {
         Ok(m)
     }
 
+    #[cfg(test)]
     /// Raw mode on an arbitrary terminal fd. Never touches the process-wide restore state.
     pub fn enter_fd(fd: RawFd) -> io::Result<RawMode> {
         Self::enter_inner(fd, false)
@@ -271,6 +272,18 @@ extern "C" {
     fn tzset();
 }
 
+/// The kernel's host name, or `localhost` when it cannot be read. Untrusted: `clean()` it.
+pub fn hostname() -> String {
+    let mut buf = [0u8; 256];
+    // SAFETY: gethostname writes at most `buf.len()` bytes into `buf`.
+    let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    match ok.then(|| String::from_utf8_lossy(&buf[..end]).into_owned()) {
+        Some(h) if !h.is_empty() => h,
+        _ => "localhost".into(),
+    }
+}
+
 /// Current UTC offset in seconds east of UTC, as the C library sees the local zone.
 /// A static musl build on Android may report 0 when it cannot find the zone database.
 pub fn local_utc_offset_s() -> i64 {
@@ -300,6 +313,11 @@ mod tests {
         let mut fds = [0 as RawFd; 2];
         assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
         (fds[0], fds[1])
+    }
+
+    #[test]
+    fn hostname_is_never_empty() {
+        assert!(!hostname().is_empty());
     }
 
     #[test]

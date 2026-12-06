@@ -177,6 +177,7 @@ impl Table {
     pub fn clear_filter(&mut self) {
         self.filter.clear();
     }
+    #[cfg(test)]
     pub fn select_pid(&mut self, pid: u32) {
         self.selected = Some(pid);
     }

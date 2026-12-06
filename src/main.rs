@@ -1,19 +1,19 @@
-// Stub until Task 11 wires the modules together; sys.rs is not called yet.
-#![allow(dead_code)]
-
 mod app;
 mod cli;
+mod collect;
 mod controls;
 mod gpu;
 mod graph;
 mod input;
 mod json;
 mod kill;
+mod modes;
 mod net;
 mod netlink_sys;
 mod out;
 mod panic;
 mod sample;
+mod snapshot;
 mod sys;
 mod view;
 
@@ -25,8 +25,10 @@ fn main() {
         std::process::exit(1);
     });
     if cfg.help {
-        let _ = out::write_all(&mut std::io::stdout(), cli::USAGE.as_bytes());
-        return;
+        std::process::exit(modes::help());
+    }
+    if cfg.version {
+        std::process::exit(modes::version());
     }
     // Hidden test hooks (not in --help): the pty/exit-code tests in tests/panic_restore.rs.
     if cfg.selftest != cli::Selftest::None {
@@ -40,9 +42,10 @@ fn main() {
         }
         panic!("selftest panic");
     }
-    if cfg.json {
-        eprintln!("termtop: --json arrives with the snapshot task");
-        std::process::exit(1);
-    }
-    std::process::exit(app::run(&cfg));
+    let code = match (cfg.once, cfg.json) {
+        (true, _) => modes::once(&cfg),
+        (_, true) => modes::json(&cfg),
+        _ => app::run(&cfg),
+    };
+    std::process::exit(code);
 }

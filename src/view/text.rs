@@ -14,6 +14,7 @@ pub fn clean(s: &str) -> String {
         .collect()
 }
 
+#[cfg(test)]
 /// Lossy UTF-8 first (invalid bytes become U+FFFD), then [`clean`].
 pub fn clean_bytes(b: &[u8]) -> String {
     clean(&String::from_utf8_lossy(b))

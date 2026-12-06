@@ -3,7 +3,7 @@
 #![allow(unsafe_code)]
 
 mod common;
-use common::{count, lflag, openpty, RESTORE_SEQ};
+use common::{count, lflag, openpty, KillOnDrop, RESTORE_SEQ};
 use std::io::Read;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::PathBuf;
@@ -180,7 +180,7 @@ fn last(t: &Tui) -> Option<Hdr> {
 
 #[test]
 fn q_exits_and_restores_terminal() {
-    let mut t = Tui::start(&["--interval", "100ms"], &[]);
+    let mut t = Tui::start(&["--selftest-status", "--interval", "100ms"], &[]);
     t.wait_for("first frame", |t| last(t).is_some_and(|h| h.tick >= 1));
     assert!(t.screen().starts_with(b"\x1b[?1049h"));
     t.send(b"q");
@@ -192,7 +192,7 @@ fn q_exits_and_restores_terminal() {
 
 #[test]
 fn sighup_exits_quietly_and_restores() {
-    let mut t = Tui::start(&["--interval", "100ms"], &[]);
+    let mut t = Tui::start(&["--selftest-status", "--interval", "100ms"], &[]);
     t.wait_for("first frame", |t| last(t).is_some());
     t.signal(libc::SIGHUP);
     let (code, err) = t.exit();
@@ -204,13 +204,15 @@ fn sighup_exits_quietly_and_restores() {
 #[test]
 fn closed_stdout_exits_without_panic_text() {
     let (master, slave) = openpty();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_termtop"))
-        .args(["--interval", "100ms"])
-        .stdin(Stdio::from(slave))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = KillOnDrop(
+        Command::new(env!("CARGO_BIN_EXE_termtop"))
+            .args(["--interval", "100ms"])
+            .stdin(Stdio::from(slave))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
     // read the first frame, then hang up on the reader like a dropped `| head`
     let mut so = child.stdout.take().unwrap();
     let mut first = [0u8; 64];
@@ -245,13 +247,15 @@ fn closed_stdout_exits_without_panic_text() {
 #[test]
 fn a_hung_up_terminal_exits_quietly() {
     let (master, slave) = openpty();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_termtop"))
-        .args(["--interval", "100ms"])
-        .stdin(Stdio::from(slave))
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = KillOnDrop(
+        Command::new(env!("CARGO_BIN_EXE_termtop"))
+            .args(["--interval", "100ms"])
+            .stdin(Stdio::from(slave))
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
     sleep(Duration::from_millis(300));
     drop(master); // the SSH session died: the child's next read fails with EIO
     let t = Instant::now();
@@ -278,19 +282,25 @@ fn a_hung_up_terminal_exits_quietly() {
 #[test]
 fn resize_triggers_redraw() {
     // a long interval: only the resize can cause the second frame
-    let t = Tui::start(&["--interval", "60s"], &[]);
+    let t = Tui::start(&["--selftest-status", "--interval", "60s"], &[]);
     t.wait_for("first frame", |t| last(t).is_some());
     assert_eq!(last(&t).unwrap().size, "80x24");
+    let before = t.screen().len();
     set_winsize(&t.master, 100, 30);
     t.signal(libc::SIGWINCH);
     t.wait_for("redraw at the new size", |t| {
         last(t).is_some_and(|h| h.size == "100x30")
     });
+    assert_eq!(
+        count(&t.screen()[before..], b"\x1b[2J"),
+        1,
+        "a resize wipes the old frame exactly once"
+    );
 }
 
 #[test]
 fn pause_stops_sampling_but_keeps_input() {
-    let mut t = Tui::start(&["--interval", "100ms"], &[]);
+    let mut t = Tui::start(&["--selftest-status", "--interval", "100ms"], &[]);
     t.wait_for("a few ticks", |t| last(t).is_some_and(|h| h.tick >= 3));
     t.send(b" ");
     t.wait_for("paused frame", |t| last(t).is_some_and(|h| h.paused));
@@ -329,7 +339,13 @@ fn resume_resets_cpu_baseline_and_kicks_sensors() {
     let n_runs = || std::fs::read_to_string(&runs).map_or(0, |s| s.lines().count());
 
     let mut t = Tui::start(
-        &["--interval", "100ms", "--sensor-interval", "300s"],
+        &[
+            "--selftest-status",
+            "--interval",
+            "100ms",
+            "--sensor-interval",
+            "300s",
+        ],
         &[("PATH", &path)],
     );
     t.wait_for("rates after two samples", |t| {

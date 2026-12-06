@@ -98,6 +98,19 @@ impl CpuSampler {
         }
     }
 
+    /// Forget the previous reading (after a pause): the next sample has no percentages.
+    pub fn reset(&mut self) {
+        self.prev_at = None;
+        for st in &mut self.state {
+            *st = CoreState::default();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn has_baseline(&self) -> bool {
+        self.prev_at.is_some()
+    }
+
     pub fn sample(&mut self, now: Instant) -> CpuSnapshot {
         let wall_us = self
             .prev_at
@@ -408,6 +421,29 @@ mod tests {
         let snap = s.sample(Instant::now());
         assert!(snap.cores.iter().all(|c| c.busy_pct.is_none()));
         assert_eq!(snap.total_pct, None);
+    }
+
+    #[test]
+    fn reset_makes_the_next_sample_a_fresh_baseline() {
+        let t = Tree::from_fixture();
+        let mut s = CpuSampler::new(&t.0, None);
+        let t0 = Instant::now();
+        s.sample(t0);
+        t.advance("cpu0", 500_000, 1);
+        assert!(s.sample(at(t0, 1)).cores[0].busy_pct.is_some());
+        s.reset();
+        t.advance("cpu0", 500_000, 1);
+        let after = s.sample(at(t0, 90));
+        assert!(
+            after.cores.iter().all(|c| c.busy_pct.is_none()),
+            "a pause is not a window"
+        );
+        assert_eq!(after.total_pct, None);
+        t.advance("cpu0", 500_000, 1);
+        assert!(
+            s.sample(at(t0, 91)).cores[0].busy_pct.is_some(),
+            "rates resume one tick later"
+        );
     }
 
     #[test]

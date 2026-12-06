@@ -33,13 +33,16 @@ pub struct MappedBuf {
 }
 
 impl MappedBuf {
+    #[cfg(test)]
     /// For `RawGpu` backends only.
     pub fn new(id: u64, len: usize) -> MappedBuf {
         MappedBuf { id, len }
     }
+    #[cfg(test)]
     pub fn id(&self) -> u64 {
         self.id
     }
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.len
     }

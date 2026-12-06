@@ -58,6 +58,7 @@ pub enum GpuOpen {
 }
 
 impl GpuOpen {
+    #[cfg(test)]
     pub fn describe(&self) -> String {
         match self {
             GpuOpen::Absent => "absent".into(),
