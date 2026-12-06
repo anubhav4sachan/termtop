@@ -235,3 +235,257 @@ impl Collector {
         }
     }
 }
+
+/// On-device cost per sampling phase: `cargo test --release --target <t> --no-run`, copy the
+/// test binary to the phone and run `./termtop-… bench_phases --ignored --nocapture`.
+#[cfg(test)]
+mod bench {
+    use super::*;
+    use crate::sample::cpu::CpuSampler;
+    use crate::sample::proc::ProcSampler;
+    use std::time::Duration;
+
+    fn time(label: &str, n: u32, mut f: impl FnMut()) {
+        f();
+        let t = Instant::now();
+        for _ in 0..n {
+            f();
+        }
+        let per = t.elapsed() / n;
+        println!("{label:<12} {per:>10.2?} per call");
+    }
+
+    #[test]
+    #[ignore = "device benchmark"]
+    fn bench_phases() {
+        let src = Sources::real();
+        let mut cpu = CpuSampler::new(&src.cpu_root, src.proc_stat.as_deref());
+        let mut procs = ProcSampler::new(&src.proc_root);
+        let mut now = Instant::now();
+        let mut step = || {
+            now += Duration::from_secs(1);
+            now
+        };
+        time("sysinfo", 200, || {
+            let _ = sys::sysinfo();
+        });
+        time("cpu", 100, || {
+            let _ = cpu.sample(step());
+        });
+        time("procs", 100, || {
+            let _ = procs.sample(step());
+        });
+        time("meminfo", 200, || {
+            let _ = read_meminfo(&src.meminfo);
+        });
+        time("statvfs", 200, || {
+            let _ = disk_usage("/data");
+        });
+        let mut links = netlink_links();
+        time("netlink", 100, || {
+            let _ = links();
+        });
+        // the whole pass, as the app runs it, plus drawing the frame
+        let cfg = crate::cli::Config::default();
+        let (mut col, mut st) = Collector::new(
+            &cfg,
+            Sources::real(),
+            SensorCfg::from_config(&cfg),
+            netlink_links(),
+            GpuOpen::Absent,
+        );
+        let mut t = Instant::now();
+        time("Collector::tick", 100, || {
+            t += Duration::from_secs(1);
+            col.tick(t, &mut st);
+        });
+        let mut buf = Vec::new();
+        time("frame 80x24", 200, || {
+            buf.clear();
+            crate::view::panels::frame(&st, 80, 24, &mut buf);
+        });
+        println!("frame bytes {}", buf.len());
+        col.stop();
+    }
+
+    /// One tick a second, like the app: the cost on a core that has gone back to sleep.
+    #[test]
+    #[ignore = "device benchmark"]
+    fn bench_cold_ticks() {
+        let cfg = crate::cli::Config::default();
+        let (mut col, mut st) = Collector::new(
+            &cfg,
+            Sources::real(),
+            SensorCfg::from_config(&cfg),
+            netlink_links(),
+            GpuOpen::Absent,
+        );
+        let src = Sources::real();
+        let mut cpu = CpuSampler::new(&src.cpu_root, src.proc_stat.as_deref());
+        let mut procs = ProcSampler::new(&src.proc_root);
+        let mut links = netlink_links();
+        let mut buf = Vec::new();
+        let (mut whole, mut c, mut p, mut n, mut f) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for i in 0..14 {
+            std::thread::sleep(Duration::from_secs(1));
+            let now = Instant::now();
+            let t0 = Instant::now();
+            col.tick(now, &mut st);
+            let t1 = Instant::now();
+            buf.clear();
+            crate::view::panels::frame(&st, 80, 24, &mut buf);
+            let t2 = Instant::now();
+            std::thread::sleep(Duration::from_secs(1));
+            let now = Instant::now();
+            let a = Instant::now();
+            let _ = cpu.sample(now);
+            let b = Instant::now();
+            let _ = procs.sample(now);
+            let c2 = Instant::now();
+            let _ = links();
+            let d = Instant::now();
+            if i > 2 {
+                whole.push(t1 - t0);
+                f.push(t2 - t1);
+                c.push(b - a);
+                p.push(c2 - b);
+                n.push(d - c2);
+            }
+        }
+        for (name, v) in [
+            ("Collector::tick", &mut whole),
+            ("frame", &mut f),
+            ("cpu", &mut c),
+            ("procs", &mut p),
+            ("netlink", &mut n),
+        ] {
+            v.sort();
+            println!(
+                "cold {name:<16} median {:?} max {:?}",
+                v[v.len() / 2],
+                v[v.len() - 1]
+            );
+        }
+        col.stop();
+    }
+
+    #[test]
+    #[ignore = "device benchmark"]
+    fn bench_open_vs_pread() {
+        use std::os::unix::fs::FileExt;
+        let mut paths = Vec::new();
+        for c in 0..8 {
+            let d = format!("/sys/devices/system/cpu/cpu{c}");
+            paths.push(format!("{d}/cpufreq/scaling_cur_freq"));
+            for s in 0..5 {
+                paths.push(format!("{d}/cpuidle/state{s}/time"));
+                paths.push(format!("{d}/cpuidle/state{s}/usage"));
+            }
+        }
+        let kept: Vec<std::fs::File> = paths
+            .iter()
+            .filter_map(|p| std::fs::File::open(p).ok())
+            .collect();
+        let mut buf = [0u8; 64];
+        let (mut open_t, mut pread_t) = (Vec::new(), Vec::new());
+        let mut first = String::new();
+        let mut last = String::new();
+        for i in 0..10 {
+            std::thread::sleep(Duration::from_secs(1));
+            let t = Instant::now();
+            for p in &paths {
+                let _ = crate::sample::read::read_bounded(std::path::Path::new(p));
+            }
+            let t1 = Instant::now();
+            for f in &kept {
+                let _ = f.read_at(&mut buf, 0);
+            }
+            let t2 = Instant::now();
+            if i > 1 {
+                open_t.push(t1 - t);
+                pread_t.push(t2 - t1);
+            }
+            // is a kept fd fresh? idle time of cpu0 state1 must keep growing
+            let n = f_n(&kept[2], &mut buf);
+            if i == 0 {
+                first = n.clone();
+            }
+            last = n;
+        }
+        open_t.sort();
+        pread_t.sort();
+        println!(
+            "files {}  open+read+close median {:?}   pread median {:?}",
+            paths.len(),
+            open_t[open_t.len() / 2],
+            pread_t[pread_t.len() / 2]
+        );
+        println!("kept fd freshness: first {first} last {last}");
+    }
+
+    fn f_n(f: &std::fs::File, buf: &mut [u8]) -> String {
+        use std::os::unix::fs::FileExt;
+        let n = f.read_at(buf, 0).unwrap_or(0);
+        String::from_utf8_lossy(&buf[..n]).trim().to_string()
+    }
+
+    #[test]
+    #[ignore = "device benchmark"]
+    fn bench_proc_parts() {
+        use crate::sample::read::Kept;
+        let root = std::path::Path::new("/proc");
+        let pids: Vec<u32> = std::fs::read_dir(root)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().to_str()?.parse().ok())
+            .collect();
+        let mut stat: Vec<Kept> = pids
+            .iter()
+            .map(|p| Kept::new(&root.join(format!("{p}/stat"))))
+            .collect();
+        let mut io: Vec<Kept> = pids
+            .iter()
+            .map(|p| Kept::new(&root.join(format!("{p}/io"))))
+            .collect();
+        let mut buf = Vec::new();
+        let (mut dir, mut st, mut io_t, mut parse) = (vec![], vec![], vec![], vec![]);
+        for i in 0..10 {
+            std::thread::sleep(Duration::from_secs(1));
+            let t0 = Instant::now();
+            let n = std::fs::read_dir(root).unwrap().flatten().count();
+            let t1 = Instant::now();
+            for k in &mut stat {
+                let _ = k.read(4096, &mut buf);
+            }
+            let t2 = Instant::now();
+            for k in &mut io {
+                let _ = k.read(4096, &mut buf);
+            }
+            let t3 = Instant::now();
+            let s = String::from_utf8_lossy(&buf).into_owned();
+            for _ in 0..pids.len() {
+                let _ = crate::sample::proc::parse_stat(&s);
+            }
+            let t4 = Instant::now();
+            if i > 1 {
+                dir.push(t1 - t0);
+                st.push(t2 - t1);
+                io_t.push(t3 - t2);
+                parse.push(t4 - t3);
+            }
+            if i == 0 {
+                println!("entries in /proc: {n}, pids {}", pids.len());
+            }
+        }
+        for (n, v) in [
+            ("readdir", &mut dir),
+            ("stat reads", &mut st),
+            ("io reads", &mut io_t),
+            ("parse", &mut parse),
+        ] {
+            v.sort();
+            println!("cold {n:<12} median {:?}", v[v.len() / 2]);
+        }
+    }
+}

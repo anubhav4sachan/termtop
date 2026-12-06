@@ -1,10 +1,10 @@
 //! Own-UID process sampler from `/proc/<pid>/{stat,io,cmdline}` (reused buffers, bounded reads).
 
-use super::read::{read_bounded_max, read_into};
+use super::read::{read_bounded_max, read_into, Kept};
 use crate::view::text::clean;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// At most this many processes are returned per tick.
 pub const MAX_PROCS: usize = 1024;
@@ -12,6 +12,10 @@ pub const MAX_PROCS: usize = 1024;
 const MAX_ENTRIES: usize = 65_536;
 /// Shorter than this, 10 ms tick quantisation makes rates meaningless (1 tick/1 ms = 1000%).
 const MIN_WINDOW_S: f64 = 0.05;
+/// Processes whose files stay open between samples (2 fds each; the soft limit is 1024).
+const MAX_KEPT: usize = 128;
+/// How often the root directory is listed again for new processes.
+const RESCAN: Duration = Duration::from_secs(3);
 const STAT_MAX: u64 = 4096;
 const IO_MAX: u64 = 4096;
 const CMDLINE_MAX: u64 = 4096;
@@ -115,6 +119,13 @@ pub struct ProcSampler {
     next: HashMap<u32, Prev>,
     prev_at: Option<Instant>,
     buf: Vec<u8>,
+    /// `stat` and `io` of up to [`MAX_KEPT`] processes, held open between samples.
+    kept: HashMap<u32, (Kept, Kept)>,
+    /// The process list as of the last scan of the root directory. Listing `/proc` walks every
+    /// process on the system (6 ms cold on the phone) to find the handful that are ours, so it
+    /// is redone every [`RESCAN`], and a pid that stops answering leaves the list at once.
+    pids: Vec<u32>,
+    scanned_at: Option<Instant>,
 }
 
 impl ProcSampler {
@@ -132,13 +143,22 @@ impl ProcSampler {
             next: HashMap::new(),
             prev_at: None,
             buf: Vec::with_capacity(1024),
+            kept: HashMap::new(),
+            pids: Vec::new(),
+            scanned_at: None,
         }
+    }
+
+    #[cfg(test)]
+    fn kept_pids(&self) -> usize {
+        self.kept.len()
     }
 
     /// Forget the previous ticks (after a pause), so the next sample has no rates.
     pub fn reset(&mut self) {
         self.prev.clear();
         self.prev_at = None;
+        self.scanned_at = None;
     }
 
     pub fn sample(&mut self, now: Instant) -> Vec<Proc> {
@@ -152,29 +172,54 @@ impl ProcSampler {
         if !too_soon {
             self.prev_at = Some(now);
         }
-        let mut pids: Vec<u32> = std::fs::read_dir(&self.root)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| e.file_name().to_str()?.parse().ok())
-            .take(MAX_ENTRIES)
-            .collect();
-        pids.sort_unstable();
+        if self
+            .scanned_at
+            .is_none_or(|t| now.saturating_duration_since(t) >= RESCAN)
+        {
+            self.scanned_at = Some(now);
+            self.pids = std::fs::read_dir(&self.root)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|e| e.file_name().to_str()?.parse().ok())
+                .take(MAX_ENTRIES)
+                .collect();
+            self.pids.sort_unstable();
+        }
+        let pids = std::mem::take(&mut self.pids);
+        let mut alive = Vec::with_capacity(pids.len());
 
         self.next.clear();
         let mut out = Vec::with_capacity(pids.len().min(MAX_PROCS));
-        for pid in pids {
+        for &pid in &pids {
             if out.len() >= MAX_PROCS {
-                break;
+                alive.push(pid); // not looked at this time, still listed
+                continue;
             }
             let dir = self.root.join(pid.to_string());
-            if !read_into(&dir.join("stat"), STAT_MAX, &mut self.buf) {
-                continue;
-            }
-            let Some(st) = parse_stat(&String::from_utf8_lossy(&self.buf)) else {
-                continue;
+            let keep = self.kept.contains_key(&pid) || self.kept.len() < MAX_KEPT;
+            let stat_ok = if keep {
+                let (k, _) = self
+                    .kept
+                    .entry(pid)
+                    .or_insert_with(|| (Kept::new(&dir.join("stat")), Kept::new(&dir.join("io"))));
+                k.read(STAT_MAX, &mut self.buf)
+            } else {
+                read_into(&dir.join("stat"), STAT_MAX, &mut self.buf)
             };
-            let io = if read_into(&dir.join("io"), IO_MAX, &mut self.buf) {
+            let st = stat_ok
+                .then(|| parse_stat(&String::from_utf8_lossy(&self.buf)))
+                .flatten();
+            let Some(st) = st else {
+                self.kept.remove(&pid); // not ours or already gone: do not hold a slot
+                continue; // and off the list until the next rescan
+            };
+            alive.push(pid);
+            let io_ok = match self.kept.get_mut(&pid) {
+                Some((_, k)) => k.read(IO_MAX, &mut self.buf),
+                None => read_into(&dir.join("io"), IO_MAX, &mut self.buf),
+            };
+            let io = if io_ok {
                 parse_io(&String::from_utf8_lossy(&self.buf))
             } else {
                 (None, None)
@@ -215,6 +260,8 @@ impl ProcSampler {
                 },
             );
         }
+        self.kept.retain(|pid, _| alive.binary_search(pid).is_ok());
+        self.pids = alive;
         if !too_soon {
             std::mem::swap(&mut self.prev, &mut self.next);
         }
@@ -254,6 +301,17 @@ mod tests {
                 .unwrap();
             }
         }
+        /// A process exits: real procfs answers a handle held on it with an error, and
+        /// emptying the files makes a kept handle on this fixture do the same.
+        fn exit(&self, pid: u32) {
+            let d = self.0.join(pid.to_string());
+            for f in ["stat", "io"] {
+                if d.join(f).exists() {
+                    fs::write(d.join(f), "").unwrap();
+                }
+            }
+            fs::remove_dir_all(&d).unwrap();
+        }
         fn set_ticks(&self, pid: u32, utime: u64) {
             fs::write(
                 self.0.join(pid.to_string()).join("stat"),
@@ -276,6 +334,116 @@ mod tests {
 
     fn t0() -> Instant {
         Instant::now()
+    }
+
+    #[test]
+    fn kept_handles_follow_the_process_list_and_are_capped() {
+        let sc = Scratch::new("kept");
+        for pid in 1..=5 {
+            sc.proc(pid, 10, Some((0, 0)));
+        }
+        let mut s = ProcSampler::with_units(&sc.0, 100, 4);
+        let t = t0();
+        s.sample(t);
+        assert_eq!(s.kept_pids(), 5);
+        fs::create_dir_all(sc.0.join("99")).unwrap(); // listed, but its stat cannot be read
+        s.sample(t + RESCAN);
+        assert_eq!(s.kept_pids(), 5, "an unreadable pid holds no slot");
+        fs::remove_dir_all(sc.0.join("99")).unwrap();
+        sc.exit(3);
+        s.sample(t + RESCAN * 2);
+        assert_eq!(s.kept_pids(), 4, "a process that is gone loses its handles");
+        for pid in 6..=(MAX_KEPT as u32 + 40) {
+            sc.proc(pid, 10, None);
+        }
+        let all = s.sample(t + RESCAN * 3);
+        assert!(all.len() > MAX_KEPT, "every process is still reported");
+        assert_eq!(
+            s.kept_pids(),
+            MAX_KEPT,
+            "but only so many fds are held open"
+        );
+    }
+
+    #[test]
+    fn a_process_that_vanishes_and_a_new_one_with_the_same_pid_get_no_delta() {
+        let sc = Scratch::new("reuse-kept");
+        sc.proc(7, 100, None);
+        let mut s = ProcSampler::with_units(&sc.0, 100, 4);
+        let t = t0();
+        s.sample(t);
+        // the pid goes away between samples and comes back as another process
+        sc.exit(7);
+        s.sample(t + Duration::from_secs(1));
+        sc.proc(7, 5, None);
+        let again = s.sample(t + RESCAN + Duration::from_secs(1));
+        assert_eq!(again[0].pid, 7);
+        assert_eq!(again[0].cpu_pct, None, "no rate across a vanished pid");
+    }
+
+    #[test]
+    fn the_process_list_is_rescanned_every_few_seconds_not_every_tick() {
+        // listing /proc walks every process on the system (6 ms cold on the phone) for the
+        // handful that are ours; reading the ones we know costs a tenth of that
+        let sc = Scratch::new("rescan");
+        sc.proc(1, 10, None);
+        let mut s = ProcSampler::with_units(&sc.0, 100, 4);
+        let t = t0();
+        assert_eq!(s.sample(t).len(), 1);
+        sc.proc(2, 10, None); // new process
+        let pids = |s: &mut ProcSampler, at: Duration| -> Vec<u32> {
+            s.sample(t + at).iter().map(|p| p.pid).collect()
+        };
+        assert_eq!(
+            pids(&mut s, Duration::from_secs(1)),
+            vec![1],
+            "not looked for yet"
+        );
+        assert_eq!(pids(&mut s, Duration::from_secs(2)), vec![1]);
+        assert_eq!(
+            pids(&mut s, RESCAN + Duration::from_millis(1)),
+            vec![1, 2],
+            "found at the rescan"
+        );
+        // an exit is noticed at once: its files stop answering
+        sc.exit(1);
+        sc.exit(2);
+        sc.proc(3, 10, None);
+        assert_eq!(
+            pids(&mut s, RESCAN + Duration::from_secs(1)),
+            Vec::<u32>::new(),
+            "gone now, 3 unseen"
+        );
+    }
+
+    #[test]
+    fn a_real_process_that_exits_stops_being_reported_through_its_kept_handles() {
+        // the fixtures cannot show this: only procfs answers a handle on a dead process
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let mut s = ProcSampler::new(Path::new("/proc"));
+        let t = t0();
+        assert!(s.sample(t).iter().any(|p| p.pid == pid), "running");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        // inside the rescan window: the cached list still has it, its files must not
+        let after = s.sample(t + Duration::from_secs(1));
+        assert!(!after.iter().any(|p| p.pid == pid), "gone");
+    }
+
+    #[test]
+    fn reset_rescans_at_once() {
+        let sc = Scratch::new("rescan-reset");
+        sc.proc(1, 10, None);
+        let mut s = ProcSampler::with_units(&sc.0, 100, 4);
+        let t = t0();
+        s.sample(t);
+        sc.proc(2, 10, None);
+        s.reset(); // after a pause the list may be long out of date
+        assert_eq!(s.sample(t + Duration::from_secs(1)).len(), 2);
     }
 
     #[test]
@@ -349,11 +517,11 @@ mod tests {
         let mut s = ProcSampler::with_units(&sc.0, 100, 4);
         let now = t0();
         s.sample(now);
-        fs::remove_dir_all(sc.0.join("11")).unwrap();
+        sc.exit(11);
         assert_eq!(s.sample(now + Duration::from_secs(1)).len(), 1);
         // a new process reusing pid 11 must not inherit the old ticks
         sc.proc(11, 999_999, None);
-        let p = s.sample(now + Duration::from_secs(2));
+        let p = s.sample(now + RESCAN + Duration::from_secs(2));
         assert_eq!(p.iter().find(|p| p.pid == 11).unwrap().cpu_pct, None);
     }
 

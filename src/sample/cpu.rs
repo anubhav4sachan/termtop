@@ -1,6 +1,6 @@
 //! Per-core CPU usage from cpuidle residency (no /proc/stat on unrooted Android).
 
-use super::read::{read_bounded, read_u64};
+use super::read::{read_bounded, read_u64, Kept};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -59,12 +59,23 @@ struct CoreState {
     prev_jiffies: Option<(u64, u64)>, // (idle, total), proc_stat method
 }
 
+/// A core's per-tick files. The cpuidle states are listed once, when the core first has any.
+struct CoreFiles {
+    online: Kept,
+    cur_freq: Kept,
+    idle: Vec<(Kept, Kept)>, // (time, usage) of each state
+}
+
 pub struct CpuSampler {
     root: PathBuf,
     ids: Vec<usize>,
     state: Vec<CoreState>,
     /// `cpuinfo_max_freq` is static: read until first success (offline cores may lack it).
     max_khz: Vec<Option<u32>>,
+    /// Per core, the files read every tick, opened once ([`Kept`]).
+    files: Vec<CoreFiles>,
+    /// Read `cpufreq/stats/time_in_state` too (nothing shows it yet, so off).
+    time_in_state: bool,
     prev_at: Option<Instant>,
     proc_stat: Option<PathBuf>,
 }
@@ -88,10 +99,23 @@ impl CpuSampler {
             .map(Path::to_path_buf);
         let state = ids.iter().map(|_| CoreState::default()).collect();
         let max_khz = vec![None; ids.len()];
+        let files = ids
+            .iter()
+            .map(|id| {
+                let d = sys_root.join(format!("cpu{id}"));
+                CoreFiles {
+                    online: Kept::new(&d.join("online")),
+                    cur_freq: Kept::new(&d.join("cpufreq/scaling_cur_freq")),
+                    idle: Vec::new(),
+                }
+            })
+            .collect();
         CpuSampler {
             root: sys_root.to_path_buf(),
             ids,
             max_khz,
+            files,
+            time_in_state: false,
             state,
             prev_at: None,
             proc_stat,
@@ -104,6 +128,13 @@ impl CpuSampler {
         for st in &mut self.state {
             *st = CoreState::default();
         }
+    }
+
+    /// Also read the per-frequency residency of every core on each sample.
+    #[cfg(test)]
+    pub fn with_time_in_state(mut self) -> CpuSampler {
+        self.time_in_state = true;
+        self
     }
 
     #[cfg(test)]
@@ -125,7 +156,8 @@ impl CpuSampler {
         let mut cores: Vec<CoreStat> = Vec::with_capacity(self.ids.len());
         for (i, &id) in self.ids.iter().enumerate() {
             let dir = self.root.join(format!("cpu{id}"));
-            let online = read_bounded(&dir.join("online")).is_none_or(|s| s.trim() != "0");
+            let files = &mut self.files[i];
+            let online = files.online.read_u64() != Some(0);
             let freq = dir.join("cpufreq");
             let st = &mut self.state[i];
             let max_khz = &mut self.max_khz[i];
@@ -139,18 +171,27 @@ impl CpuSampler {
             } else if let Some(j) = &jiffies {
                 step_proc_stat(st, j.get(&id).copied())
             } else {
-                step_cpuidle(st, read_idle(&dir), wall_us, rel.get(&id).copied())
+                step_cpuidle(
+                    st,
+                    read_idle(&dir, &mut files.idle),
+                    wall_us,
+                    rel.get(&id).copied(),
+                )
             };
             cores.push(CoreStat {
                 id,
                 online,
                 busy_pct,
-                cur_khz: read_u64(&freq.join("scaling_cur_freq")).map(|v| v as u32),
+                cur_khz: files.cur_freq.read_u64().map(|v| v as u32),
                 max_khz,
                 cluster: 0,
-                time_in_state: read_bounded(&freq.join("stats/time_in_state"))
-                    .map(|s| parse_time_in_state(&s))
-                    .unwrap_or_default(),
+                time_in_state: if self.time_in_state {
+                    read_bounded(&freq.join("stats/time_in_state"))
+                        .map(|s| parse_time_in_state(&s))
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                },
             });
         }
         assign_clusters(&mut cores);
@@ -238,19 +279,27 @@ fn step_proc_stat(st: &mut CoreState, now: Option<(u64, u64)>) -> Option<f32> {
 }
 
 /// `(Σ state*/time µs, Σ state*/usage)` for one core, or `None` without a `cpuidle/` dir.
-fn read_idle(cpu_dir: &Path) -> Option<(u64, u64)> {
-    let mut found = false;
-    let (mut time, mut usage) = (0u64, 0u64);
-    for e in std::fs::read_dir(cpu_dir.join("cpuidle")).ok()?.flatten() {
-        let name = e.file_name();
-        if !name.to_str().is_some_and(|n| n.starts_with("state")) {
-            continue;
+fn read_idle(cpu_dir: &Path, files: &mut Vec<(Kept, Kept)>) -> Option<(u64, u64)> {
+    if files.is_empty() {
+        for e in std::fs::read_dir(cpu_dir.join("cpuidle")).ok()?.flatten() {
+            if e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with("state"))
+            {
+                let d = e.path();
+                files.push((Kept::new(&d.join("time")), Kept::new(&d.join("usage"))));
+            }
         }
-        found = true;
-        time = time.saturating_add(read_u64(&e.path().join("time")).unwrap_or(0));
-        usage = usage.saturating_add(read_u64(&e.path().join("usage")).unwrap_or(0));
     }
-    found.then_some((time, usage))
+    if files.is_empty() {
+        return None;
+    }
+    let (mut time, mut usage) = (0u64, 0u64);
+    for (t, u) in files.iter_mut() {
+        time = time.saturating_add(t.read_u64().unwrap_or(0));
+        usage = usage.saturating_add(u.read_u64().unwrap_or(0));
+    }
+    Some((time, usage))
 }
 
 /// `cpuN` lines of /proc/stat as `id -> (idle jiffies, total jiffies)`.
@@ -620,6 +669,14 @@ mod tests {
         let c0 = &snap.cores[0];
         assert_eq!(c0.cur_khz, Some(1_287_000));
         assert_eq!(c0.max_khz, Some(2_000_000));
+        assert!(
+            c0.time_in_state.is_empty(),
+            "no panel shows it, so it is not read every tick"
+        );
+        let snap = CpuSampler::new(&t.0, None)
+            .with_time_in_state()
+            .sample(Instant::now());
+        let c0 = &snap.cores[0];
         assert_eq!(c0.time_in_state.len(), 16);
         assert_eq!(c0.time_in_state[0], (2_000_000, 32_716));
     }
