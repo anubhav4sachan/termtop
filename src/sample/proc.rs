@@ -6,8 +6,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-/// At most this many processes are sampled per tick.
+/// At most this many processes are returned per tick.
 pub const MAX_PROCS: usize = 1024;
+/// Directory entries examined per tick; unreadable pids (other users) must not crowd out ours.
+const MAX_ENTRIES: usize = 65_536;
+/// Shorter than this, 10 ms tick quantisation makes rates meaningless (1 tick/1 ms = 1000%).
+const MIN_WINDOW_S: f64 = 0.05;
 const STAT_MAX: u64 = 4096;
 const IO_MAX: u64 = 4096;
 const CMDLINE_MAX: u64 = 4096;
@@ -17,7 +21,7 @@ const NAME_MAX: usize = 64;
 pub struct Proc {
     pub pid: u32,
     pub ppid: u32,
-    /// Raw `comm`; the display layer must `clean()` it.
+    /// `comm`, already `clean()`ed so what is filtered or confirmed equals what is rendered.
     pub name: String,
     pub state: char,
     pub cpu_pct: Option<f32>,
@@ -75,7 +79,8 @@ pub fn parse_stat(s: &str) -> Option<StatFields> {
 }
 
 /// `(read_bytes, write_bytes)` from `/proc/<pid>/io`: storage I/O, not `rchar`/`wchar`.
-fn parse_io(s: &str) -> Option<(u64, u64)> {
+/// Each counter is independent: one missing or unparsable never hides the other.
+fn parse_io(s: &str) -> (Option<u64>, Option<u64>) {
     let (mut r, mut w) = (None, None);
     for line in s.lines() {
         match line.split_once(':') {
@@ -84,7 +89,7 @@ fn parse_io(s: &str) -> Option<(u64, u64)> {
             _ => {}
         }
     }
-    Some((r?, w?))
+    (r, w)
 }
 
 /// The command line of `pid` (NULs become spaces), at most 4 KiB; empty if unreadable.
@@ -98,7 +103,7 @@ pub fn read_cmdline(root: &Path, pid: u32) -> String {
 struct Prev {
     start_ticks: u64,
     cpu_ticks: u64,
-    io: Option<(u64, u64)>,
+    io: (Option<u64>, Option<u64>),
 }
 
 pub struct ProcSampler {
@@ -137,23 +142,31 @@ impl ProcSampler {
     }
 
     pub fn sample(&mut self, now: Instant) -> Vec<Proc> {
-        let wall = self
+        let elapsed = self
             .prev_at
-            .map(|p| now.saturating_duration_since(p).as_secs_f64())
-            .filter(|&w| w > 0.0);
-        self.prev_at = Some(now);
+            .map(|p| now.saturating_duration_since(p).as_secs_f64());
+        // Too soon after the baseline: report no rates and keep the baseline, so the next
+        // sample's delta spans a usable window instead of one quantised tick.
+        let too_soon = elapsed.is_some_and(|w| w < MIN_WINDOW_S);
+        let wall = elapsed.filter(|_| !too_soon);
+        if !too_soon {
+            self.prev_at = Some(now);
+        }
         let mut pids: Vec<u32> = std::fs::read_dir(&self.root)
             .into_iter()
             .flatten()
             .flatten()
             .filter_map(|e| e.file_name().to_str()?.parse().ok())
-            .take(MAX_PROCS)
+            .take(MAX_ENTRIES)
             .collect();
         pids.sort_unstable();
 
         self.next.clear();
-        let mut out = Vec::with_capacity(pids.len());
+        let mut out = Vec::with_capacity(pids.len().min(MAX_PROCS));
         for pid in pids {
+            if out.len() >= MAX_PROCS {
+                break;
+            }
             let dir = self.root.join(pid.to_string());
             if !read_into(&dir.join("stat"), STAT_MAX, &mut self.buf) {
                 continue;
@@ -164,7 +177,7 @@ impl ProcSampler {
             let io = if read_into(&dir.join("io"), IO_MAX, &mut self.buf) {
                 parse_io(&String::from_utf8_lossy(&self.buf))
             } else {
-                None
+                (None, None)
             };
             let cpu_ticks = st.utime.saturating_add(st.stime);
             // A pid whose start time changed is a different process: no delta.
@@ -180,18 +193,18 @@ impl ProcSampler {
                 let d = now?.checked_sub(was?)?;
                 Some(d as f64 / wall?)
             };
-            let was = prev.and_then(|p| p.io);
+            let was = prev.map_or((None, None), |p| p.io);
             out.push(Proc {
                 pid,
                 ppid: st.ppid,
-                name: st.name,
+                name: clean(&st.name),
                 state: st.state,
                 cpu_pct,
                 rss_kb: st.rss_pages.saturating_mul(self.page_kb),
                 threads: st.threads,
                 start_ticks: st.start_ticks,
-                io_read_bps: rate(io.map(|i| i.0), was.map(|i| i.0)),
-                io_write_bps: rate(io.map(|i| i.1), was.map(|i| i.1)),
+                io_read_bps: rate(io.0, was.0),
+                io_write_bps: rate(io.1, was.1),
             });
             self.next.insert(
                 pid,
@@ -202,7 +215,9 @@ impl ProcSampler {
                 },
             );
         }
-        std::mem::swap(&mut self.prev, &mut self.next);
+        if !too_soon {
+            std::mem::swap(&mut self.prev, &mut self.next);
+        }
         out
     }
 }
@@ -362,6 +377,62 @@ mod tests {
         fs::create_dir(sc.0.join("self")).unwrap();
         let mut s = ProcSampler::with_units(&sc.0, 100, 4);
         assert_eq!(s.sample(t0()).len(), MAX_PROCS);
+    }
+
+    #[test]
+    fn unreadable_pids_do_not_crowd_out_readable_ones() {
+        // Other users' pids (no readable stat) come first in pid order and exceed the cap.
+        let sc = Scratch::new("crowd");
+        for pid in 1..=1500 {
+            fs::create_dir_all(sc.0.join(pid.to_string())).unwrap();
+        }
+        for pid in 1501..=1505 {
+            sc.proc(pid, 1, None);
+        }
+        let mut s = ProcSampler::with_units(&sc.0, 100, 4);
+        let pids: Vec<u32> = s.sample(t0()).iter().map(|p| p.pid).collect();
+        assert_eq!(pids, vec![1501, 1502, 1503, 1504, 1505]);
+    }
+
+    #[test]
+    fn rapid_resample_keeps_the_baseline_until_a_usable_window() {
+        let sc = Scratch::new("rapid");
+        sc.proc(10, 100, Some((0, 0)));
+        let mut s = ProcSampler::with_units(&sc.0, 100, 4);
+        let now = t0();
+        s.sample(now);
+        sc.set_ticks(10, 101); // one 10 ms tick in 1 ms would read as 1000%
+        let p = s.sample(now + Duration::from_millis(1));
+        assert_eq!((p[0].cpu_pct, p[0].io_read_bps), (None, None));
+        sc.set_ticks(10, 200);
+        let p = s.sample(now + Duration::from_secs(1));
+        assert_eq!(
+            p[0].cpu_pct,
+            Some(100.0),
+            "delta is against the first sample"
+        );
+    }
+
+    #[test]
+    fn name_is_cleaned_so_filter_and_render_agree() {
+        let sc = Scratch::new("name");
+        fs::create_dir_all(sc.0.join("10")).unwrap();
+        fs::write(sc.0.join("10/stat"), stat_line(10, "ev\x1b[2Jil", 1, 5)).unwrap();
+        let mut s = ProcSampler::with_units(&sc.0, 100, 4);
+        assert_eq!(s.sample(t0())[0].name, "ev[2Jil");
+    }
+
+    #[test]
+    fn io_read_and_write_are_independent() {
+        let sc = Scratch::new("iosplit");
+        sc.proc(10, 1, None);
+        fs::write(sc.0.join("10/io"), "read_bytes: 100\n").unwrap();
+        let mut s = ProcSampler::with_units(&sc.0, 100, 4);
+        let now = t0();
+        s.sample(now);
+        fs::write(sc.0.join("10/io"), "read_bytes: 300\n").unwrap();
+        let p = s.sample(now + Duration::from_secs(2));
+        assert_eq!((p[0].io_read_bps, p[0].io_write_bps), (Some(100.0), None));
     }
 
     #[test]

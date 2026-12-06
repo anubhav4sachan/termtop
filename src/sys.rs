@@ -136,8 +136,13 @@ pub fn restore_terminal() {
     restore_to(libc::STDOUT_FILENO);
 }
 
+/// Held for the whole of a restore so a second caller (e.g. another panicking thread) waits for
+/// the first to finish its syscalls instead of exiting the process mid-restore.
+static RESTORE_LOCK: Mutex<()> = Mutex::new(());
+
 /// Returns whether it restored anything. The `RAW_ENTERED` swap makes it once-only.
 fn restore_to(out_fd: RawFd) -> bool {
+    let _once = RESTORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if !RAW_ENTERED.swap(false, Ordering::SeqCst) {
         return false;
     }
@@ -413,6 +418,23 @@ mod tests {
         let got = drain(fd);
         assert!(!got.is_empty());
         assert!(got.iter().all(|b| *b == libc::SIGWINCH as u8));
+    }
+
+    #[test]
+    fn second_restore_waits_for_the_first_to_finish() {
+        let holder = std::thread::spawn(|| {
+            let _g = RESTORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            std::thread::sleep(Duration::from_millis(300)); // "mid-restore"
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        let t = Instant::now();
+        restore_terminal(); // not armed: returns false, but must still wait its turn
+        assert!(
+            t.elapsed() >= Duration::from_millis(150),
+            "returned in {:?}",
+            t.elapsed()
+        );
+        holder.join().unwrap();
     }
 
     #[test]

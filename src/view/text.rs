@@ -40,7 +40,9 @@ fn char_width(c: char) -> usize {
         | 0xFFE0..=0xFFE6
         | 0x1F300..=0x1F64F
         | 0x1F680..=0x1F6FF
+        | 0x1F7E0..=0x1F7EB
         | 0x1F900..=0x1F9FF
+        | 0x1FA70..=0x1FAFF
         | 0x20000..=0x3FFFD => 2,
         _ => 1,
     }
@@ -70,7 +72,8 @@ pub fn pad(s: &str, w: usize) -> String {
 }
 
 /// Cuts `s` to `w` visible columns. Never cuts inside an escape or through a wide char, and
-/// appends a reset if it cut a string that had already set a colour.
+/// appends a reset if it cut a string whose last colour is still active. Input must already be
+/// `clean()`ed: control characters are not special-cased here.
 pub fn trunc(s: &str, w: usize) -> String {
     if w == 0 {
         return String::new();
@@ -79,8 +82,9 @@ pub fn trunc(s: &str, w: usize) -> String {
     let (mut cols, mut i, mut styled) = (0, 0, false);
     while i < s.len() {
         if let Some(n) = sgr_len(&s[i..]) {
-            out.push_str(&s[i..i + n]);
-            styled = true;
+            let esc = &s[i..i + n];
+            out.push_str(esc);
+            styled = esc != "\x1b[0m" && esc != "\x1b[m";
             i += n;
             continue;
         }
@@ -190,6 +194,20 @@ mod tests {
         // "ESC[2J" (clear screen) is not ours: it must never be treated as invisible.
         assert_eq!(visible_width("a\x1b[2Jb"), 5); // ESC itself is zero-width
         assert_eq!(trunc("a\x1b[2Jb", 3), "a\x1b[2");
+    }
+
+    #[test]
+    fn trunc_does_not_double_a_reset_already_in_the_string() {
+        assert_eq!(trunc("\x1b[31mabc\x1b[0mrest", 3), "\x1b[31mabc\x1b[0m");
+        assert_eq!(trunc("\x1b[31mabc\x1b[mrest", 3), "\x1b[31mabc\x1b[m");
+        // a colour set after the last reset still needs one
+        assert_eq!(trunc("\x1b[0mab\x1b[32mcd", 3), "\x1b[0mab\x1b[32mc\x1b[0m");
+    }
+
+    #[test]
+    fn newer_emoji_blocks_are_wide() {
+        assert_eq!(visible_width("🪫"), 2); // U+1FAAB low battery
+        assert_eq!(visible_width("🟢"), 2); // U+1F7E2
     }
 
     #[test]

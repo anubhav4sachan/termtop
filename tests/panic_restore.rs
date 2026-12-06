@@ -36,10 +36,19 @@ fn lflag(fd: &OwnedFd) -> libc::tcflag_t {
 
 #[test]
 fn panic_in_tui_restores_once() {
+    restores_once_under_pty("--selftest-panic");
+}
+
+#[test]
+fn panic_on_a_background_thread_restores_the_pty_once() {
+    restores_once_under_pty("--selftest-panic-thread");
+}
+
+fn restores_once_under_pty(flag: &str) {
     let (master, slave) = openpty();
     let cooked = lflag(&master);
     let mut child = Command::new(env!("CARGO_BIN_EXE_termtop"))
-        .arg("--selftest-panic")
+        .arg(flag)
         .stdin(Stdio::from(slave.try_clone().unwrap()))
         .stdout(Stdio::from(slave.try_clone().unwrap()))
         .stderr(Stdio::piped())
