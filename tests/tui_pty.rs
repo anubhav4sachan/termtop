@@ -1,0 +1,384 @@
+//! The real binary under a pty: quitting, signals, closed stdout, resize, pause and resume.
+//! Test-only `unsafe` (ioctl/kill on a scratch pty); production unsafe stays in the listed files.
+#![allow(unsafe_code)]
+
+mod common;
+use common::{count, lflag, openpty, RESTORE_SEQ};
+use std::io::Read;
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+/// A termtop child on a pty; killed on drop so a failing test leaks nothing.
+struct Tui {
+    child: Child,
+    master: OwnedFd,
+    out: Arc<Mutex<Vec<u8>>>,
+    cooked: libc::tcflag_t,
+}
+
+impl Drop for Tui {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn set_winsize(fd: &OwnedFd, cols: u16, rows: u16) {
+    let ws = libc::winsize {
+        ws_row: rows,
+        ws_col: cols,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: TIOCSWINSZ reads one winsize.
+    assert_eq!(
+        unsafe { libc::ioctl(fd.as_raw_fd(), libc::TIOCSWINSZ as _, &ws) },
+        0
+    );
+}
+
+impl Tui {
+    fn start(args: &[&str], envs: &[(&str, &str)]) -> Tui {
+        let (master, slave) = openpty();
+        set_winsize(&master, 80, 24);
+        let cooked = lflag(&master);
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_termtop"));
+        cmd.args(args)
+            .stdin(Stdio::from(slave.try_clone().unwrap()))
+            .stdout(Stdio::from(slave.try_clone().unwrap()))
+            .stderr(Stdio::piped());
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
+        let child = cmd.spawn().unwrap();
+        drop(slave);
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let (sink, mut m) = (
+            out.clone(),
+            std::fs::File::from(master.try_clone().unwrap()),
+        );
+        std::thread::spawn(move || {
+            let mut b = [0u8; 4096];
+            while let Ok(n @ 1..) = m.read(&mut b) {
+                sink.lock().unwrap().extend_from_slice(&b[..n]);
+            }
+        });
+        Tui {
+            child,
+            master,
+            out,
+            cooked,
+        }
+    }
+
+    fn send(&self, b: &[u8]) {
+        let r = unsafe { libc::write(self.master.as_raw_fd(), b.as_ptr().cast(), b.len()) };
+        assert_eq!(r, b.len() as isize);
+    }
+
+    fn signal(&self, sig: i32) {
+        assert_eq!(unsafe { libc::kill(self.child.id() as i32, sig) }, 0);
+    }
+
+    fn screen(&self) -> Vec<u8> {
+        self.out.lock().unwrap().clone()
+    }
+
+    fn headers(&self) -> Vec<Hdr> {
+        headers(&self.screen())
+    }
+
+    fn wait_for(&self, what: &str, pred: impl Fn(&Tui) -> bool) {
+        let t = Instant::now();
+        while !pred(self) {
+            assert!(
+                t.elapsed() < Duration::from_secs(8),
+                "timed out waiting for {what}: {:?}",
+                String::from_utf8_lossy(&self.screen())
+            );
+            sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Exit status and stderr; fails if the child does not exit.
+    fn exit(&mut self) -> (Option<i32>, String) {
+        let t = Instant::now();
+        let status = loop {
+            if let Some(s) = self.child.try_wait().unwrap() {
+                break s;
+            }
+            assert!(t.elapsed() < Duration::from_secs(8), "child did not exit");
+            sleep(Duration::from_millis(20));
+        };
+        let mut err = String::new();
+        self.child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut err)
+            .unwrap();
+        // let the reader thread drain what the child wrote before it exited
+        sleep(Duration::from_millis(100));
+        (status.code(), err)
+    }
+
+    fn assert_restored(&self) {
+        let out = self.screen();
+        assert_eq!(count(&out, RESTORE_SEQ), 1, "{out:?}");
+        assert!(out.ends_with(RESTORE_SEQ), "{out:?}");
+        assert_eq!(lflag(&self.master), self.cooked, "termios restored");
+    }
+}
+
+/// What the placeholder frame's first line reports.
+#[derive(Debug, Clone, PartialEq)]
+struct Hdr {
+    size: String,
+    tick: u64,
+    cpu: u64,
+    paused: bool,
+}
+
+fn headers(buf: &[u8]) -> Vec<Hdr> {
+    let s = String::from_utf8_lossy(buf);
+    s.split("termtop ")
+        .skip(1)
+        .filter_map(|rest| {
+            let mut t = rest.split_whitespace();
+            let size = t
+                .next()
+                .filter(|s| s.contains('x') && s.as_bytes()[0].is_ascii_digit())?;
+            let mut num = |key: &str| -> Option<u64> {
+                let v = t.next()?.strip_prefix(key)?.strip_prefix('=')?;
+                v.chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect::<String>()
+                    .parse()
+                    .ok()
+            };
+            let tick = num("tick")?;
+            let _procs = num("procs")?;
+            let cpu = num("cpu")?;
+            let paused = num("paused")? == 1;
+            Some(Hdr {
+                size: size.into(),
+                tick,
+                cpu,
+                paused,
+            })
+        })
+        .collect()
+}
+
+fn last(t: &Tui) -> Option<Hdr> {
+    t.headers().pop()
+}
+
+#[test]
+fn q_exits_and_restores_terminal() {
+    let mut t = Tui::start(&["--interval", "100ms"], &[]);
+    t.wait_for("first frame", |t| last(t).is_some_and(|h| h.tick >= 1));
+    assert!(t.screen().starts_with(b"\x1b[?1049h"));
+    t.send(b"q");
+    let (code, err) = t.exit();
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(err, "");
+    t.assert_restored();
+}
+
+#[test]
+fn sighup_exits_quietly_and_restores() {
+    let mut t = Tui::start(&["--interval", "100ms"], &[]);
+    t.wait_for("first frame", |t| last(t).is_some());
+    t.signal(libc::SIGHUP);
+    let (code, err) = t.exit();
+    assert_eq!(code, Some(128 + libc::SIGHUP), "{err}");
+    assert_eq!(err, "", "a hang-up is not an error");
+    t.assert_restored();
+}
+
+#[test]
+fn closed_stdout_exits_without_panic_text() {
+    let (master, slave) = openpty();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_termtop"))
+        .args(["--interval", "100ms"])
+        .stdin(Stdio::from(slave))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // read the first frame, then hang up on the reader like a dropped `| head`
+    let mut so = child.stdout.take().unwrap();
+    let mut first = [0u8; 64];
+    assert!(so.read(&mut first).unwrap() > 0);
+    drop(so);
+    let t = Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        assert!(
+            t.elapsed() < Duration::from_secs(8),
+            "child kept running after stdout closed"
+        );
+        sleep(Duration::from_millis(20));
+    };
+    let mut err = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut err)
+        .unwrap();
+    assert_eq!(status.code(), Some(0), "{err}");
+    assert!(
+        !err.contains("panic") && !err.contains("internal error") && !err.contains("Broken pipe"),
+        "{err}"
+    );
+    drop(master);
+}
+
+#[test]
+fn a_hung_up_terminal_exits_quietly() {
+    let (master, slave) = openpty();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_termtop"))
+        .args(["--interval", "100ms"])
+        .stdin(Stdio::from(slave))
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    sleep(Duration::from_millis(300));
+    drop(master); // the SSH session died: the child's next read fails with EIO
+    let t = Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        assert!(
+            t.elapsed() < Duration::from_secs(8),
+            "child outlived its terminal"
+        );
+        sleep(Duration::from_millis(20));
+    };
+    let mut err = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut err)
+        .unwrap();
+    assert_eq!((status.code(), err.as_str()), (Some(0), ""));
+}
+
+#[test]
+fn resize_triggers_redraw() {
+    // a long interval: only the resize can cause the second frame
+    let t = Tui::start(&["--interval", "60s"], &[]);
+    t.wait_for("first frame", |t| last(t).is_some());
+    assert_eq!(last(&t).unwrap().size, "80x24");
+    set_winsize(&t.master, 100, 30);
+    t.signal(libc::SIGWINCH);
+    t.wait_for("redraw at the new size", |t| {
+        last(t).is_some_and(|h| h.size == "100x30")
+    });
+}
+
+#[test]
+fn pause_stops_sampling_but_keeps_input() {
+    let mut t = Tui::start(&["--interval", "100ms"], &[]);
+    t.wait_for("a few ticks", |t| last(t).is_some_and(|h| h.tick >= 3));
+    t.send(b" ");
+    t.wait_for("paused frame", |t| last(t).is_some_and(|h| h.paused));
+    let frozen = last(&t).unwrap().tick;
+    sleep(Duration::from_millis(600));
+    assert_eq!(last(&t).unwrap().tick, frozen, "no sampling while paused");
+    // typing still works, including a lone Esc after its timeout
+    t.send(b"/x");
+    t.wait_for("filter prompt", |t| {
+        String::from_utf8_lossy(&t.screen()).contains("filter: x_")
+    });
+    t.send(b"\x1b");
+    t.wait_for("filter cleared", |t| {
+        let screen = String::from_utf8_lossy(&t.screen()).into_owned();
+        screen
+            .rsplit("filter: x_")
+            .next()
+            .is_some_and(|tail| tail.contains("q quit"))
+    });
+    assert_eq!(last(&t).unwrap().tick, frozen, "still paused");
+    t.send(b"q");
+    assert_eq!(t.exit().0, Some(0));
+}
+
+#[test]
+fn resume_resets_cpu_baseline_and_kicks_sensors() {
+    // a fake battery tool that counts its runs; the sensor interval is far longer than the test
+    let dir = std::env::temp_dir().join(format!("termtop-pty-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let runs: PathBuf = dir.join("runs");
+    let _ = std::fs::remove_file(&runs);
+    let tool = dir.join("termux-battery-status");
+    std::fs::write(&tool, format!("#!/bin/sh\necho x >> {}\n", runs.display())).unwrap();
+    std::fs::set_permissions(&tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", dir.display());
+    let n_runs = || std::fs::read_to_string(&runs).map_or(0, |s| s.lines().count());
+
+    let mut t = Tui::start(
+        &["--interval", "100ms", "--sensor-interval", "300s"],
+        &[("PATH", &path)],
+    );
+    t.wait_for("rates after two samples", |t| {
+        last(t).is_some_and(|h| h.cpu > 0)
+    });
+    let t0 = Instant::now();
+    while n_runs() < 1 {
+        assert!(t0.elapsed() < Duration::from_secs(8), "sensor never ran");
+        sleep(Duration::from_millis(20));
+    }
+    t.send(b" ");
+    t.wait_for("paused frame", |t| last(t).is_some_and(|h| h.paused));
+    let (before, frozen) = (n_runs(), last(&t).unwrap().tick);
+    sleep(Duration::from_millis(300));
+    assert_eq!(n_runs(), before, "no sensor polls while paused");
+    let seen = t.headers().len();
+    t.send(b" ");
+    // the first frame after resuming has a fresh baseline: no rates
+    t.wait_for("resumed frame", |t| {
+        t.headers().iter().skip(seen).any(|h| !h.paused)
+    });
+    let first = t
+        .headers()
+        .into_iter()
+        .skip(seen)
+        .find(|h| !h.paused)
+        .unwrap();
+    assert_eq!(
+        first.tick,
+        frozen + 1,
+        "one sample on resume, not two: {first:?}"
+    );
+    assert_eq!(
+        first.cpu, 0,
+        "resume must start a new cpu baseline: {first:?}"
+    );
+    t.wait_for("rates back", |t| {
+        last(t).is_some_and(|h| !h.paused && h.cpu > 0)
+    });
+    // and the sensors were kicked at once, not after the 300 s interval
+    let t1 = Instant::now();
+    while n_runs() <= before {
+        assert!(
+            t1.elapsed() < Duration::from_secs(3),
+            "no sensor poll after resume"
+        );
+        sleep(Duration::from_millis(20));
+    }
+    t.send(b"q");
+    assert_eq!(t.exit().0, Some(0));
+    let _ = std::fs::remove_dir_all(&dir);
+}

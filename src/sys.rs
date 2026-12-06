@@ -211,6 +211,43 @@ pub fn kill(pid: i32, sig: i32) -> io::Result<()> {
     }
 }
 
+/// Waits up to `timeout_ms` (-1 = forever) for any of `fds` to become readable (or hang up).
+/// Returns one flag per fd. An interrupting signal returns all `false`, so callers just loop.
+pub fn wait_readable(fds: &[RawFd], timeout_ms: i32) -> io::Result<Vec<bool>> {
+    let mut p: Vec<libc::pollfd> = fds
+        .iter()
+        .map(|&fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        })
+        .collect();
+    // SAFETY: `p` is a valid array of `p.len()` pollfd structs for the duration of the call.
+    let n = unsafe { libc::poll(p.as_mut_ptr(), p.len() as libc::nfds_t, timeout_ms) };
+    if n < 0 {
+        let e = io::Error::last_os_error();
+        return if e.kind() == io::ErrorKind::Interrupted {
+            Ok(vec![false; fds.len()])
+        } else {
+            Err(e)
+        };
+    }
+    // POLLHUP/POLLERR count as readable: the next read reports EOF or the error
+    let ready = libc::POLLIN | libc::POLLHUP | libc::POLLERR;
+    Ok(p.iter().map(|x| x.revents & ready != 0).collect())
+}
+
+/// `read(2)` into `buf`; `Ok(0)` is end of file.
+pub fn read_fd(fd: RawFd, buf: &mut [u8]) -> io::Result<usize> {
+    // SAFETY: `buf` is valid for writes of `buf.len()` bytes.
+    let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+    if n < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(n as usize)
+    }
+}
+
 /// Clock ticks per second (`_SC_CLK_TCK`), the unit of `/proc/<pid>/stat` times; 100 if unknown.
 pub fn clk_tck() -> u64 {
     // SAFETY: sysconf takes an integer name and returns a plain value.
@@ -258,6 +295,46 @@ mod tests {
     use std::sync::atomic::Ordering;
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
+
+    fn pipe() -> (RawFd, RawFd) {
+        let mut fds = [0 as RawFd; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        (fds[0], fds[1])
+    }
+
+    #[test]
+    fn wait_readable_times_out_then_sees_data_then_eof() {
+        let (r, w) = pipe();
+        let t = Instant::now();
+        assert_eq!(wait_readable(&[r], 60).unwrap(), vec![false]);
+        assert!(t.elapsed() >= Duration::from_millis(50));
+        assert_eq!(unsafe { libc::write(w, b"hi".as_ptr().cast(), 2) }, 2);
+        assert_eq!(wait_readable(&[r], 1000).unwrap(), vec![true]);
+        let mut buf = [0u8; 8];
+        assert_eq!(read_fd(r, &mut buf).unwrap(), 2);
+        assert_eq!(&buf[..2], b"hi");
+        unsafe { libc::close(w) };
+        assert_eq!(
+            wait_readable(&[r], 1000).unwrap(),
+            vec![true],
+            "hang-up is readable"
+        );
+        assert_eq!(read_fd(r, &mut buf).unwrap(), 0, "EOF");
+        unsafe { libc::close(r) };
+    }
+
+    #[test]
+    fn wait_readable_reports_which_fd_and_bad_fd_is_an_error_or_flag() {
+        let (r1, w1) = pipe();
+        let (r2, w2) = pipe();
+        unsafe { libc::write(w2, b"x".as_ptr().cast(), 1) };
+        assert_eq!(wait_readable(&[r1, r2], 1000).unwrap(), vec![false, true]);
+        assert_eq!(wait_readable(&[], 10).unwrap(), Vec::<bool>::new());
+        for fd in [r1, w1, r2, w2] {
+            unsafe { libc::close(fd) };
+        }
+        assert!(read_fd(-1, &mut [0u8; 1]).is_err());
+    }
 
     #[test]
     fn clk_tck_and_page_size_are_sane() {
