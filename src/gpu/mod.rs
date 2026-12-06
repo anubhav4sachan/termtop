@@ -5,6 +5,7 @@
 pub mod props;
 pub mod raw;
 pub mod sampler;
+pub mod util;
 
 pub use props::{parse_props, GpuInfo};
 // Re-exports for the app (wired in Task 11).
@@ -83,7 +84,6 @@ struct Reader {
 
 struct Prev {
     ts_ns: u64,
-    blocks: Vec<[u32; 64]>,
 }
 
 pub struct Gpu {
@@ -92,6 +92,8 @@ pub struct Gpu {
     info: GpuInfo,
     reader: Option<Reader>,
     prev: Option<Prev>,
+    /// Highest active-cycles-per-second seen (or the known saturation clock), in MHz.
+    peak_mhz: f32,
     poll_ms: i32,
 }
 
@@ -160,20 +162,16 @@ pub fn open_at(raw: Box<dyn RawGpu>, path: &str) -> GpuOpen {
         Err(e) => return refuse(&*raw, format!("errno {e}")),
     };
     let info = props::gpu_info(&parse_props(&props[..got]), &ddk);
+    let peak_mhz = util::reference_mhz(info.product_id);
     GpuOpen::Ready(Gpu {
         raw,
         dev,
         info,
         reader: None,
         prev: None,
+        peak_mhz,
         poll_ms: DEFAULT_POLL_MS,
     })
-}
-
-/// Utilization and effective clock from two consecutive dumps. Needs the counter words
-/// identified by the on-device calibration (spec §11); until then there is no number.
-fn derive(_prev: &Prev, _cur: &[[u32; 64]], _dt_ns: u64) -> (Option<f32>, Option<f32>) {
-    (None, None)
 }
 
 impl Gpu {
@@ -300,14 +298,15 @@ impl Gpu {
                 b
             })
             .collect();
-        let (util_pct, eff_mhz) = match &self.prev {
-            Some(p) => derive(p, &raw_blocks, ts_ns.saturating_sub(p.ts_ns)),
+        let (eff_mhz, util_pct) = match &self.prev {
+            Some(p) => util::derive(
+                &raw_blocks,
+                ts_ns.saturating_sub(p.ts_ns),
+                &mut self.peak_mhz,
+            ),
             None => (None, None),
         };
-        self.prev = Some(Prev {
-            ts_ns,
-            blocks: raw_blocks.clone(),
-        });
+        self.prev = Some(Prev { ts_ns });
         Ok(GpuSample {
             ts_ns,
             util_pct,
@@ -551,7 +550,15 @@ mod tests {
         assert!(!g.has_baseline(), "hiding the panel discards the baseline");
         g.start_counters().unwrap();
         assert!(!g.has_baseline());
-        assert_eq!(g.sample().unwrap().util_pct, None);
+        assert_eq!(
+            g.sample().unwrap().util_pct,
+            None,
+            "no stale delta against the pre-hide sample"
+        );
+        assert!(
+            g.sample().unwrap().util_pct.is_some(),
+            "the second sample is valid again"
+        );
     }
 
     #[test]
@@ -593,12 +600,17 @@ mod tests {
     }
 
     #[test]
-    fn util_is_none_without_calibrated_words() {
+    fn zero_dump_means_idle_not_unknown() {
+        // a power-gated GPU reads all zeros: that is 0%, but only once there is an interval
         let (mut g, _l) = ready(Mock::new());
         g.start_counters().unwrap();
-        g.sample().unwrap();
-        let s = g.sample().unwrap(); // zero blocks both times
-        assert_eq!(s.util_pct, None);
+        assert_eq!(
+            g.sample().unwrap().util_pct,
+            None,
+            "first dump has no interval"
+        );
+        let s = g.sample().unwrap();
+        assert_eq!((s.util_pct, s.eff_mhz), (Some(0.0), Some(0.0)));
         assert!(s.raw_blocks.iter().all(|b| b.iter().all(|&w| w == 0)));
         let _ = DEV_FD;
     }
