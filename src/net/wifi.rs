@@ -44,6 +44,9 @@ pub fn parse_ip_addr(s: &str) -> Vec<Addr> {
             continue;
         }
         let iface = name.trim_end_matches(':').split('@').next().unwrap_or(name);
+        if iface.is_empty() {
+            continue;
+        }
         out.push(Addr {
             iface: iface.to_string(),
             ip,
@@ -157,6 +160,11 @@ mod tests {
         let a = parse_ip_addr("garbage\n\n5: veth0@if4    inet 10.0.0.2/30 scope global veth0\n6: x inet notanip/24\n7: y inet 1.2.3.4/99\n");
         assert_eq!(a, vec![addr("veth0", "10.0.0.2", 30)]);
         assert!(parse_ip_addr("").is_empty());
+    }
+
+    #[test]
+    fn parse_ip_addr_skips_empty_interface_names() {
+        assert!(parse_ip_addr("5: @if4    inet 10.0.0.2/30 scope global\n").is_empty());
     }
 
     #[test]

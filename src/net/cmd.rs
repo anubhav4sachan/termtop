@@ -10,7 +10,8 @@ pub const MAX_OUTPUT: usize = 64 * 1024;
 
 /// Runs `argv` (program then arguments, no shell). Returns its stdout, at most 64 KiB, if it
 /// exits 0 within `timeout`. `None` if the program is missing, fails, or is killed at the
-/// deadline. Output past the cap kills the command and keeps what was read.
+/// deadline. Output past the cap kills the command and keeps what was read (its exit status is
+/// then unknown; every caller expects a few KiB at most).
 pub fn run_cmd(argv: &[&str], timeout: Duration) -> Option<Vec<u8>> {
     let (prog, args) = argv.split_first()?;
     let mut child = Command::new(prog)

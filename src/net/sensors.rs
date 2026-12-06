@@ -6,13 +6,15 @@ use super::netlink::{link_names, parse_addrs, parse_links, Addr};
 use super::probes::{probe_tcp, ProbeResult, Svc};
 use super::wifi::{parse_ip_addr, parse_wifi, Wifi};
 use crate::netlink_sys::netlink_dump;
-use crate::sample::battery::{parse_battery, RawBattery};
+use crate::sample::battery::{parse_battery, Battery, EtaState};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 const STACK: usize = 64 * 1024;
+/// A worker never sleeps less than this between runs, so a zero interval cannot spin.
+const MIN_EVERY: Duration = Duration::from_millis(50);
 /// How long `stop` waits for threads before leaving a stuck one to die with the process.
 const STOP_GRACE: Duration = Duration::from_millis(250);
 
@@ -31,7 +33,9 @@ pub struct SensorCfg {
 
 #[derive(Default)]
 pub struct Shared {
-    pub battery: Mutex<Option<RawBattery>>,
+    /// Finalised by the battery thread (which owns the ETA average), so a fast UI tick cannot
+    /// feed the same reading into the EMA twice.
+    pub battery: Mutex<Option<Battery>>,
     pub wifi: Mutex<Option<Wifi>>,
     pub addrs: Mutex<Option<Vec<Addr>>>,
     pub ping: Mutex<Option<ProbeResult>>,
@@ -44,6 +48,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 struct Ctl {
     stop: bool,
+    paused: bool,
+    /// Bumped on every resume; a worker that sees a new value restarts its smoothing.
+    resumes: u64,
     /// Bumped by `kick`; a worker that has not seen the new value runs its job now.
     kicks: u64,
 }
@@ -57,6 +64,9 @@ pub struct Sensors {
     wake: Arc<Wake>,
     threads: Mutex<Vec<JoinHandle<()>>>,
 }
+
+/// A sensor job; the flag says the process was paused since its last run.
+type Job = Box<dyn FnMut(bool) + Send>;
 
 /// Battery 1×, Wi-Fi 2×, addresses 3× the sensor interval.
 fn intervals(base: Duration) -> [Duration; 3] {
@@ -83,7 +93,10 @@ fn read_addrs(cfg: &SensorCfg) -> Option<Vec<Addr>> {
             return Some(parse_addrs(&a, &link_names(&parse_links(&l))));
         }
     }
-    run_parse(&cfg.addr_cmd, cfg.cmd_timeout, |s| Some(parse_ip_addr(s)))
+    // a real listing always has at least `lo`: an empty parse means unusable output
+    run_parse(&cfg.addr_cmd, cfg.cmd_timeout, |s| {
+        Some(parse_ip_addr(s)).filter(|a| !a.is_empty())
+    })
 }
 
 fn read_services(cfg: &SensorCfg) -> Vec<(Svc, ProbeResult)> {
@@ -107,6 +120,8 @@ impl Sensors {
         let wake = Arc::new(Wake {
             ctl: Mutex::new(Ctl {
                 stop: false,
+                paused: false,
+                resumes: 0,
                 kicks: 0,
             }),
             cv: Condvar::new(),
@@ -114,7 +129,7 @@ impl Sensors {
         let [battery_every, wifi_every, addrs_every] = intervals(cfg.interval);
         let cfg = Arc::new(cfg);
         let mut threads = Vec::new();
-        let mut start = |name: &str, every: Duration, job: Box<dyn Fn() + Send>| {
+        let mut start = |name: &str, every: Duration, job: Job| {
             let w = Arc::clone(&wake);
             let t = std::thread::Builder::new()
                 .name(name.into())
@@ -123,18 +138,23 @@ impl Sensors {
             threads.extend(t.ok());
         };
         let (c, sh) = (Arc::clone(&cfg), Arc::clone(&shared));
+        let mut eta = EtaState::default();
         start(
             "battery",
             battery_every,
-            Box::new(move || {
-                *lock(&sh.battery) = run_parse(&c.battery_cmd, c.cmd_timeout, parse_battery);
+            Box::new(move |resumed| {
+                if resumed {
+                    eta.reset(); // old discharge current must not blend into the new average
+                }
+                *lock(&sh.battery) =
+                    run_parse(&c.battery_cmd, c.cmd_timeout, parse_battery).map(|r| eta.update(&r));
             }),
         );
         let (c, sh) = (Arc::clone(&cfg), Arc::clone(&shared));
         start(
             "wifi",
             wifi_every,
-            Box::new(move || {
+            Box::new(move |_| {
                 *lock(&sh.wifi) = run_parse(&c.wifi_cmd, c.cmd_timeout, parse_wifi);
             }),
         );
@@ -142,7 +162,7 @@ impl Sensors {
         start(
             "addrs",
             addrs_every,
-            Box::new(move || {
+            Box::new(move |_| {
                 *lock(&sh.addrs) = read_addrs(&c);
             }),
         );
@@ -150,7 +170,7 @@ impl Sensors {
         start(
             "probes",
             cfg.probe_interval,
-            Box::new(move || {
+            Box::new(move |_| {
                 if !c.svcs.is_empty() {
                     *lock(&sh.services) = Some(read_services(&c));
                 }
@@ -174,6 +194,22 @@ impl Sensors {
         self.wake.cv.notify_all();
     }
 
+    /// Pauses (no polls, no forks) or resumes (every sensor polls at once and the battery
+    /// average restarts).
+    pub fn set_paused(&self, paused: bool) {
+        let mut c = lock(&self.wake.ctl);
+        if c.paused == paused {
+            return;
+        }
+        c.paused = paused;
+        if !paused {
+            c.resumes += 1;
+            c.kicks += 1; // poll everything now rather than after the rest of the interval
+        }
+        drop(c);
+        self.wake.cv.notify_all();
+    }
+
     /// Stops the threads. A job stuck in a slow command is left to die with the process after
     /// a short grace period rather than delaying exit. Idempotent.
     pub fn stop(&self) {
@@ -190,21 +226,34 @@ impl Sensors {
     }
 }
 
-fn worker(w: &Wake, every: Duration, job: Box<dyn Fn() + Send>) {
-    let mut seen = lock(&w.ctl).kicks;
+fn worker(w: &Wake, every: Duration, mut job: Job) {
+    let every = every.max(MIN_EVERY);
+    let mut seen_resumes = lock(&w.ctl).resumes;
     loop {
-        if lock(&w.ctl).stop {
-            return;
-        }
-        job();
+        let resumed = {
+            let mut g = lock(&w.ctl);
+            if g.paused && !g.stop {
+                g =
+                    w.cv.wait_while(g, |c| c.paused && !c.stop)
+                        .unwrap_or_else(|e| e.into_inner());
+            }
+            if g.stop {
+                return;
+            }
+            std::mem::replace(&mut seen_resumes, g.resumes) != g.resumes
+        };
+        job(resumed);
         let g = lock(&w.ctl);
-        let (g, _) =
-            w.cv.wait_timeout_while(g, every, |c| !c.stop && c.kicks == seen)
-                .unwrap_or_else(|e| e.into_inner());
-        if g.stop {
-            return;
-        }
-        seen = g.kicks;
+        let seen_kicks = g.kicks;
+        // sleep until the interval ends, or a kick, a pause or a stop arrives
+        let _ =
+            w.cv.wait_timeout_while(g, every, |c| !c.stop && !c.paused && c.kicks == seen_kicks);
+    }
+}
+
+impl Drop for Sensors {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -402,5 +451,120 @@ mod tests {
             Some(ProbeResult::Ok(_))
         ));
         s.stop();
+    }
+
+    /// A command that appends a line to `f` (so runs can be counted) and prints a battery.
+    fn counting(f: &std::path::Path, extra: &str) -> Vec<String> {
+        argv(&[
+            "sh",
+            "-c",
+            &format!(r#"echo x >> {}; echo '{extra}'"#, f.display()),
+        ])
+    }
+
+    fn runs(f: &std::path::Path) -> usize {
+        std::fs::read_to_string(f).map_or(0, |s| s.lines().count())
+    }
+
+    #[test]
+    fn paused_sensors_do_not_poll_and_resume_polls_at_once() {
+        let (fb, fw) = (tmp("pause-b"), tmp("pause-w"));
+        let mut c = cfg();
+        c.interval = Duration::from_millis(40);
+        c.battery_cmd = counting(&fb, r#"{"percentage":50,"status":"DISCHARGING"}"#);
+        c.wifi_cmd = counting(&fw, r#"{"rssi":-55}"#);
+        let (s, _sh) = Sensors::spawn(c);
+        wait(|| (runs(&fb) >= 2).then_some(()), Duration::from_secs(2))
+            .expect("polling before the pause");
+        s.set_paused(true);
+        std::thread::sleep(Duration::from_millis(150)); // let any in-flight poll finish
+        let (b0, w0) = (runs(&fb), runs(&fw));
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!((runs(&fb), runs(&fw)), (b0, w0), "polled while paused");
+        s.set_paused(true); // idempotent
+        s.set_paused(false);
+        let t = Instant::now();
+        wait(
+            || (runs(&fb) > b0 && runs(&fw) > w0).then_some(()),
+            Duration::from_millis(150),
+        )
+        .unwrap_or_else(|| panic!("no immediate poll on resume ({:?})", t.elapsed()));
+        s.stop();
+        let _ = (std::fs::remove_file(&fb), std::fs::remove_file(&fw));
+    }
+
+    #[test]
+    fn battery_thread_owns_the_eta_average_and_resume_restarts_it() {
+        let f = tmp("eta");
+        let put = |ua: i32| {
+            std::fs::write(&f, format!(r#"{{"status":"DISCHARGING","percentage":50,"voltage":4000,"current":{ua},"current_average":{ua},"charge_counter":1000000}}"#)).unwrap();
+        };
+        put(-100_000);
+        let mut c = cfg();
+        c.battery_cmd = argv(&["cat", f.to_str().unwrap()]);
+        let (s, sh) = Sensors::spawn(c);
+        let eta = |want: u64| {
+            wait(
+                || {
+                    sh.battery
+                        .lock()
+                        .unwrap()
+                        .clone()
+                        .filter(|b| b.eta_s == Some(want))
+                },
+                Duration::from_millis(400),
+            )
+            .map(|b| b.eta_s)
+        };
+        assert!(eta(36_000).is_some(), "first reading: 1 Ah / 100 mA = 10 h");
+        put(-50_000);
+        s.kick(); // blended: 0.3*50 mA + 0.7*100 mA = 85 mA
+        assert!(eta(42_353).is_some(), "EMA blends a new poll in");
+        put(-10_000);
+        s.set_paused(true);
+        s.set_paused(false); // resume forgets the pre-pause average
+        assert!(
+            eta(360_000).is_some(),
+            "after resume the average restarts at the new reading"
+        );
+        s.stop();
+        let _ = std::fs::remove_file(&f);
+    }
+
+    #[test]
+    fn dropping_sensors_stops_the_threads() {
+        let (s, sh) = Sensors::spawn(cfg());
+        wait(|| sh.wifi.lock().unwrap().clone(), Duration::from_secs(2)).unwrap();
+        drop(s);
+        let gone = wait(
+            || (Arc::strong_count(&sh) == 1).then_some(()),
+            Duration::from_secs(1),
+        );
+        assert!(gone.is_some(), "worker threads still hold the shared state");
+    }
+
+    #[test]
+    fn garbage_ip_output_is_none_not_an_empty_list() {
+        let mut c = cfg();
+        c.addr_cmd = argv(&["printf", "garbage\\n"]);
+        let (s, sh) = Sensors::spawn(c);
+        wait(|| sh.wifi.lock().unwrap().clone(), Duration::from_secs(2)).unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(sh.addrs.lock().unwrap().is_none());
+        s.stop();
+    }
+
+    #[test]
+    fn zero_interval_does_not_spin() {
+        let f = tmp("zero");
+        let mut c = cfg();
+        c.interval = Duration::ZERO;
+        c.battery_cmd = counting(&f, r#"{"percentage":50}"#);
+        let (s, _sh) = Sensors::spawn(c);
+        std::thread::sleep(Duration::from_millis(400));
+        s.stop();
+        let n = runs(&f);
+        assert!((1..=10).contains(&n), "{n} runs in 400 ms");
+        let _ = std::fs::remove_file(&f);
     }
 }
