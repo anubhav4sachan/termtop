@@ -9,10 +9,15 @@ const MAX_READ: u64 = 64 * 1024;
 
 /// Reads at most 64 KiB of `path` as lossy UTF-8; `None` if it cannot be opened or read.
 pub fn read_bounded(path: &Path) -> Option<String> {
+    read_bounded_max(path, MAX_READ)
+}
+
+/// Like [`read_bounded`] with a caller-chosen cap (e.g. 4 KiB for `cmdline`).
+pub fn read_bounded_max(path: &Path, max: u64) -> Option<String> {
     let mut buf = Vec::new();
     File::open(path)
         .ok()?
-        .take(MAX_READ)
+        .take(max)
         .read_to_end(&mut buf)
         .ok()?;
     Some(String::from_utf8_lossy(&buf).into_owned())
@@ -45,6 +50,15 @@ mod tests {
         let s = read_bounded(&p).unwrap();
         fs::remove_file(&p).unwrap();
         assert_eq!(s.len(), 65_536);
+    }
+
+    #[test]
+    fn read_bounded_max_uses_the_given_cap() {
+        let p = tmp("cap4k");
+        fs::write(&p, vec![b'a'; 10_000]).unwrap();
+        let s = read_bounded_max(&p, 4096).unwrap();
+        fs::remove_file(&p).unwrap();
+        assert_eq!(s.len(), 4096);
     }
 
     #[test]

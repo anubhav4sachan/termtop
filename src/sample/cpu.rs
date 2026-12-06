@@ -63,6 +63,8 @@ pub struct CpuSampler {
     root: PathBuf,
     ids: Vec<usize>,
     state: Vec<CoreState>,
+    /// `cpuinfo_max_freq` is static: read until first success (offline cores may lack it).
+    max_khz: Vec<Option<u32>>,
     prev_at: Option<Instant>,
     proc_stat: Option<PathBuf>,
 }
@@ -85,9 +87,11 @@ impl CpuSampler {
             .filter(|p| read_bounded(p).is_some_and(|s| !s.trim().is_empty()))
             .map(Path::to_path_buf);
         let state = ids.iter().map(|_| CoreState::default()).collect();
+        let max_khz = vec![None; ids.len()];
         CpuSampler {
             root: sys_root.to_path_buf(),
             ids,
+            max_khz,
             state,
             prev_at: None,
             proc_stat,
@@ -111,6 +115,11 @@ impl CpuSampler {
             let online = read_bounded(&dir.join("online")).is_none_or(|s| s.trim() != "0");
             let freq = dir.join("cpufreq");
             let st = &mut self.state[i];
+            let max_khz = &mut self.max_khz[i];
+            if max_khz.is_none() {
+                *max_khz = read_u64(&freq.join("cpuinfo_max_freq")).map(|v| v as u32);
+            }
+            let max_khz = *max_khz;
             let busy_pct = if !online {
                 *st = CoreState::default();
                 None
@@ -124,7 +133,7 @@ impl CpuSampler {
                 online,
                 busy_pct,
                 cur_khz: read_u64(&freq.join("scaling_cur_freq")).map(|v| v as u32),
-                max_khz: read_u64(&freq.join("cpuinfo_max_freq")).map(|v| v as u32),
+                max_khz,
                 cluster: 0,
                 time_in_state: read_bounded(&freq.join("stats/time_in_state"))
                     .map(|s| parse_time_in_state(&s))
@@ -577,6 +586,27 @@ mod tests {
         assert_eq!(c0.max_khz, Some(2_000_000));
         assert_eq!(c0.time_in_state.len(), 16);
         assert_eq!(c0.time_in_state[0], (2_000_000, 32_716));
+    }
+
+    #[test]
+    fn max_khz_is_cached_after_first_successful_read() {
+        let t = Tree::from_fixture();
+        let mut s = CpuSampler::new(&t.0, None);
+        let t0 = Instant::now();
+        assert_eq!(s.sample(t0).cores[0].max_khz, Some(2_000_000));
+        std::fs::remove_file(t.0.join("cpu0/cpufreq/cpuinfo_max_freq")).unwrap();
+        assert_eq!(s.sample(at(t0, 1)).cores[0].max_khz, Some(2_000_000));
+    }
+
+    #[test]
+    fn max_khz_retried_until_core_exposes_it() {
+        let t = Tree::empty();
+        t.write("cpu0/online", "1\n");
+        let mut s = CpuSampler::new(&t.0, None);
+        let t0 = Instant::now();
+        assert_eq!(s.sample(t0).cores[0].max_khz, None);
+        t.write("cpu0/cpufreq/cpuinfo_max_freq", "1800000\n");
+        assert_eq!(s.sample(at(t0, 1)).cores[0].max_khz, Some(1_800_000));
     }
 
     #[test]
