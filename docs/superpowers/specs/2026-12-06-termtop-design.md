@@ -124,7 +124,7 @@ Width ≥100: two columns; 60-99: stacked; <60: compact. Height: process table k
 ### 5.9 Security
 Rev 3's nine items stand (terminal-injection `clean()`, safe kill with ancestor/`sshd*` protection and start-time recheck, no cmdline in table/JSON, privacy of BSSID/SSID, bounded reads, panic-hook terminal restore with `RAW_ENTERED` guard, IP-literal `--ping`, release hygiene, hardened command strings). Changes:
 - The Shizuku rule (item 9) is deleted; there is no privileged mode.
-- New: the **unsafe-surface rule**. `unsafe` only in `sys.rs` and `gpu/raw.rs`; every ioctl number and struct size has a unit test (size and `_IOC` encoding) and a comment citing the kbase header version; `gpu/` is gated by the driver whitelist and `--gpu`.
+- New: the **unsafe-surface rule**. `unsafe` only in `sys.rs`, `netlink_sys.rs` and `gpu/raw.rs`; every ioctl number and struct size has a unit test (size and `_IOC` encoding) and a comment citing the kbase header version; `gpu/` is gated by the driver whitelist and `--gpu`.
 - New: netlink input is untrusted-length data: validate `nlmsg_len`, attribute lengths and alignment before slicing; cap total message size.
 - `clean()` also covers interface names from the kernel.
 
