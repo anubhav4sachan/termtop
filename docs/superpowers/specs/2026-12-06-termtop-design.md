@@ -96,7 +96,7 @@ Design:
 
 ### 5.5 Memory, storage, battery
 - Memory/swap/zram from `/proc/meminfo` (saturating arithmetic). Storage via `statvfs` on `--disk` (default `/data`, fall back to `/`). System disk I/O is shown as "n/a"; per-process read/write bytes come from own-UID `/proc/<pid>/io`.
-- Battery: rev 3 rules unchanged (units, sentinels, `i32::MIN`, EMA reset, ETA bounds, `status` decides direction). Poll every 10 s on the sensors thread.
+- Battery: rev 3 rules unchanged (units, sentinels, `i32::MIN`, EMA reset, ETA bounds, `status` decides direction). Poll every 30 s by default (`--sensor-interval`, minimum 5 s) on the sensors thread.
 
 ### 5.6 Processes
 - Own-UID only (~11 on motonas), stated in the panel footer. The I/O column is `read_bytes`/`write_bytes` from `/proc/<pid>/io` (storage I/O, not `rchar`/`wchar`); verified readable for all 11 own processes on motonas; an `EACCES` shows `n/a`, never `0 B/s`. Columns: PID, name, state, CPU%, mem, RSS, threads, I/O rate. Sorting `c` (CPU), `m` (memory), `p` (PID), `i` (I/O), filter `/`, tree `t`, pause `space`, `k`/`K` safe kill. Rev 3 rules for PID-tracking cursor, pause semantics, tree roots and cmdline detail stand.
@@ -129,7 +129,20 @@ Rev 3's nine items stand (terminal-injection `clean()`, safe kill with ancestor/
 - `clean()` also covers interface names from the kernel.
 
 ### 5.10 Efficiency
-Tick reads only small files plus one netlink `recv` and (with `--gpu`) one counter dump; no forks. `termux-*` and `ip` run on the slow schedule (battery 10 s, Wi-Fi 20 s, addresses 30 s, ping 5 s). Release profile `opt-level="s"`, LTO fat, codegen-units 1, `panic="abort"`, strip. Targets: binary < 1 MB, RSS < 4 MB, idle CPU < 1% of one core including children. Measured on-device before release; intervals adjusted if missed.
+Tick reads only small files plus one netlink `recv` and (with `--gpu`) one counter dump; no forks. `termux-*` and `ip` run on the slow schedule (battery 30 s, Wi-Fi 60 s, addresses 90 s, ping 5 s; all scale with `--sensor-interval`). The screen refreshes every 2 s by default (`--interval`). Release profile `opt-level="s"`, LTO fat, codegen-units 1, `panic="abort"`, strip. Targets: binary < 1 MB, RSS < 4 MB, idle CPU < 1% of one core including children. Measured on-device before release; intervals adjusted if missed.
+
+**Measured on motonas (Task 13).** CPU is `utime+stime+cutime+cstime` of the process over a 60 s window, as a share of one core; `status-tui` is the bash script it replaces.
+
+| | binary | VmRSS / VmHWM | CPU, one core |
+|---|---|---|---|
+| `status-tui` (bash) | n/a | 4.5 MB | about 70% |
+| termtop, first build, 1 s / 10 s | 725 KB | 0.9 MB | 3.1% |
+| termtop after the sampling fixes, 1 s / 10 s | 725 KB | 0.9 MB | 1.7% (1.2% main thread, 0.5% children) |
+| **termtop, shipped defaults 2 s / 30 s** | **725 KB** | **0.90 / 0.98 MB** | **0.85% (0.67% main thread, 0.18% children)** |
+
+Why the first build missed: one sampling tick cost about 22 ms of CPU because it runs once a second on a core that has gone back to sleep (the same code in a tight loop takes 3 ms). Cold costs on this phone: 88 sysfs files 7 ms through open+read+close against 1 ms with `pread` on kept handles; listing `/proc` 6 ms (the kernel walks every process on the system for the 11 that are ours); the netlink link dump 2.5 ms; drawing a frame 2 ms. The fixes: one `read` per small file, sysfs/procfs files kept open and read with `pread`, cpuidle states listed once, `cpufreq/stats/time_in_state` no longer read (no panel shows the frequency histogram yet), the process list rescanned every 3 s with a pid that stops answering dropping out at once. The `--interval 1s --sensor-interval 10s` pair still costs 1.7%, so the defaults were raised to the 0.85% pair (btop's own default refresh is 2 s); both stay flags.
+
+Functional pass over a real SSH pty: `q` exits 0, Ctrl-C 130, `kill -TERM` 143, a dropped session leaves no process, resize redraws at the new size, and the terminal is restored every time. `--once` matches `uptime`, `df` and `termux-battery-status`; `--json` matches `df` and `termux-battery-status`; `--gpu` returns live Mali counters.
 
 ### 5.11 Build and release
 `aarch64-unknown-linux-musl`, static, `rust-lld`, `Cargo.lock` committed, `--locked`. CI: fmt, clippy `-D warnings`, test, `cargo audit`, `cargo deny` (only `libc`), pinned actions, checksums, provenance, `SECURITY.md`. README states what Android blocks. Crate-name availability checked before publishing.
