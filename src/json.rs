@@ -95,8 +95,11 @@ impl Scanner<'_> {
     }
 
     fn hex4(&mut self) -> Option<u32> {
-        let h = std::str::from_utf8(self.b.get(self.i..self.i + 4)?).ok()?;
-        let v = u32::from_str_radix(h, 16).ok()?;
+        let h = self.b.get(self.i..self.i + 4)?;
+        if !h.iter().all(u8::is_ascii_hexdigit) {
+            return None; // from_str_radix would also accept a leading `+`
+        }
+        let v = u32::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()?;
         self.i += 4;
         Some(v)
     }
@@ -335,6 +338,18 @@ mod tests {
         assert_eq!(get(&v, "n"), &JsonVal::Null);
         assert_eq!(get(&v, "f"), &JsonVal::Bool(false));
         assert_eq!(get(&v, "e"), &JsonVal::Num(1000.0));
+    }
+
+    #[test]
+    fn scan_flat_unicode_escape_needs_four_hex_digits_not_a_sign() {
+        // `u32::from_str_radix` alone would accept the `+` and decode this as 'A'
+        assert!(scan_flat(r#"{"s":"\u+041"}"#).is_empty());
+        assert!(scan_flat(r#"{"s":"\u-041"}"#).is_empty());
+        assert!(scan_flat(r#"{"s":"\u00g1"}"#).is_empty());
+        assert_eq!(
+            get(&scan_flat(r#"{"s":"\u0041"}"#), "s"),
+            &JsonVal::Str("A".into())
+        );
     }
 
     #[test]
