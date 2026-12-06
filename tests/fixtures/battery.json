@@ -1,0 +1,15 @@
+{
+  "present": true,
+  "technology": "Li-poly",
+  "health": "GOOD",
+  "plugged": "UNPLUGGED",
+  "status": "DISCHARGING",
+  "temperature": 23.6,
+  "voltage": 4082,
+  "current": -55500,
+  "current_average": -13400,
+  "percentage": 74,
+  "level": 74,
+  "scale": 100,
+  "charge_counter": 3648940
+}
