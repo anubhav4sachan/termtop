@@ -1,0 +1,4 @@
+# Static musl builds link with the lld that ships with rustup, so cross-compiling from an
+# x86_64 machine needs no aarch64 C toolchain.
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"

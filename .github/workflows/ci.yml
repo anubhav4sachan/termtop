@@ -35,8 +35,6 @@ jobs:
         with:
           targets: aarch64-unknown-linux-musl
       - run: cargo build --release --locked --target aarch64-unknown-linux-musl
-        env:
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
       - name: binary stays under 1 MB
         run: test "$(stat -c %s target/aarch64-unknown-linux-musl/release/termtop)" -lt 1048576
 

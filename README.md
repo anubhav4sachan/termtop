@@ -22,7 +22,7 @@ termtop is one file. Build it on any machine and copy it over:
 
 ```sh
 rustup target add aarch64-unknown-linux-musl
-cargo build --release --locked --target aarch64-unknown-linux-musl
+cargo build --release --locked --target aarch64-unknown-linux-musl   # links with rustup's rust-lld (.cargo/config.toml)
 scp target/aarch64-unknown-linux-musl/release/termtop phone:bin/termtop
 ```
 
@@ -91,6 +91,8 @@ termtop [options]
   --once               print a 5-line summary and exit
   --json               print one snapshot as JSON and exit
   --wifi-details       with --json: add SSID and BSSID if Android returns them
+  -V, --version        print the version
+  -h, --help           this text
 ```
 
 Keys: `q` quit, `space` pause, `c` `m` `p` `i` sort by CPU, memory, PID, I/O, `/` filter,
