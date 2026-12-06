@@ -48,8 +48,19 @@ pub fn statvfs(path: &str) -> Option<(u64, u64)> {
     if unsafe { libc::statvfs(c.as_ptr(), &mut sv) } != 0 {
         return None;
     }
-    let unit = sv.f_frsize as u64;
-    Some((sv.f_blocks as u64 * unit, sv.f_bavail as u64 * unit))
+    Some(statvfs_bytes(
+        sv.f_frsize as u64,
+        sv.f_bsize as u64,
+        sv.f_blocks as u64,
+        sv.f_bavail as u64,
+    ))
+}
+
+/// Block counts to bytes. Some virtual/FUSE filesystems report `f_frsize == 0`, so fall
+/// back to `f_bsize`; multiplication saturates rather than wrapping.
+fn statvfs_bytes(frsize: u64, bsize: u64, blocks: u64, bavail: u64) -> (u64, u64) {
+    let unit = if frsize == 0 { bsize } else { frsize };
+    (blocks.saturating_mul(unit), bavail.saturating_mul(unit))
 }
 
 /// Terminal size `(cols, rows)` of stdout; `(80, 24)` when it is not a terminal.
@@ -79,10 +90,9 @@ pub struct RawMode {
 impl RawMode {
     /// Raw mode on stdin; arms `restore_terminal()` for the panic hook and signal exits.
     pub fn enter() -> io::Result<RawMode> {
-        let mut m = Self::enter_inner(libc::STDIN_FILENO, true)?;
+        let m = Self::enter_inner(libc::STDIN_FILENO, true)?;
         *SAVED_STDIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(m.saved);
         RAW_ENTERED.store(true, Ordering::SeqCst);
-        m.global = true;
         Ok(m)
     }
 
@@ -196,11 +206,18 @@ pub fn kill(pid: i32, sig: i32) -> io::Result<()> {
     }
 }
 
+extern "C" {
+    /// POSIX `tzset(3)`; the `libc` crate has no binding for it.
+    fn tzset();
+}
+
 /// Current UTC offset in seconds east of UTC, as the C library sees the local zone.
 /// A static musl build on Android may report 0 when it cannot find the zone database.
 pub fn local_utc_offset_s() -> i64 {
-    // SAFETY: time(NULL) is valid; localtime_r fills our zeroed tm.
+    // SAFETY: tzset/time(NULL) take no pointers; localtime_r fills our zeroed tm. tzset is
+    // called explicitly because glibc's localtime_r is not required to (musl's does).
     unsafe {
+        tzset();
         let now = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
         if libc::localtime_r(&now, &mut tm).is_null() {
@@ -275,6 +292,24 @@ mod tests {
     fn statvfs_bad_path_is_none() {
         assert!(statvfs("/nonexistent/termtop-test").is_none());
         assert!(statvfs("/bad\0path").is_none());
+    }
+
+    #[test]
+    fn statvfs_bytes_saturate_instead_of_overflowing() {
+        assert_eq!(
+            statvfs_bytes(4096, 512, u64::MAX, u64::MAX),
+            (u64::MAX, u64::MAX)
+        );
+    }
+
+    #[test]
+    fn statvfs_bytes_zero_frsize_falls_back_to_bsize() {
+        assert_eq!(statvfs_bytes(0, 4096, 10, 5), (40960, 20480));
+    }
+
+    #[test]
+    fn statvfs_bytes_both_units_zero_is_zero() {
+        assert_eq!(statvfs_bytes(0, 0, 10, 5), (0, 0));
     }
 
     #[test]
