@@ -23,6 +23,15 @@ pub fn read_bounded_max(path: &Path, max: u64) -> Option<String> {
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
+/// Reads at most `max` bytes of `path` into `buf` (cleared first, capacity reused) so a
+/// per-tick sampler does not allocate per file. `false` if it cannot be opened or read.
+pub fn read_into(path: &Path, max: u64, buf: &mut Vec<u8>) -> bool {
+    buf.clear();
+    File::open(path)
+        .and_then(|f| f.take(max).read_to_end(buf))
+        .is_ok()
+}
+
 /// Parses the whole (trimmed) file as a `u64`.
 pub fn read_u64(path: &Path) -> Option<u64> {
     read_bounded(path)?.trim().parse().ok()
@@ -59,6 +68,23 @@ mod tests {
         let s = read_bounded_max(&p, 4096).unwrap();
         fs::remove_file(&p).unwrap();
         assert_eq!(s.len(), 4096);
+    }
+
+    #[test]
+    fn read_into_caps_and_reuses_the_buffer() {
+        let p = tmp("into");
+        fs::write(&p, vec![b'a'; 10_000]).unwrap();
+        let mut buf = Vec::with_capacity(8192);
+        assert!(read_into(&p, 4096, &mut buf));
+        assert_eq!(buf.len(), 4096);
+        let cap = buf.capacity();
+        fs::write(&p, "hi").unwrap();
+        assert!(read_into(&p, 4096, &mut buf));
+        assert_eq!(buf, b"hi");
+        assert_eq!(buf.capacity(), cap);
+        fs::remove_file(&p).unwrap();
+        assert!(!read_into(&p, 4096, &mut buf));
+        assert!(buf.is_empty());
     }
 
     #[test]

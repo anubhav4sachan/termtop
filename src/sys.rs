@@ -206,6 +206,24 @@ pub fn kill(pid: i32, sig: i32) -> io::Result<()> {
     }
 }
 
+/// Clock ticks per second (`_SC_CLK_TCK`), the unit of `/proc/<pid>/stat` times; 100 if unknown.
+pub fn clk_tck() -> u64 {
+    // SAFETY: sysconf takes an integer name and returns a plain value.
+    match unsafe { libc::sysconf(libc::_SC_CLK_TCK) } {
+        n if n > 0 => n as u64,
+        _ => 100,
+    }
+}
+
+/// Memory page size in kB (`_SC_PAGESIZE`), the unit of `/proc/<pid>/stat` rss; 4 if unknown.
+pub fn page_kb() -> u64 {
+    // SAFETY: as above.
+    match unsafe { libc::sysconf(libc::_SC_PAGESIZE) } {
+        n if n >= 1024 => n as u64 / 1024,
+        _ => 4,
+    }
+}
+
 extern "C" {
     /// POSIX `tzset(3)`; the `libc` crate has no binding for it.
     fn tzset();
@@ -235,6 +253,12 @@ mod tests {
     use std::sync::atomic::Ordering;
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn clk_tck_and_page_size_are_sane() {
+        assert!(matches!(clk_tck(), 100 | 250 | 300 | 1000));
+        assert!(page_kb().is_power_of_two() && page_kb() >= 4);
+    }
 
     /// The signal self-pipe is process-wide, so tests that raise signals must not overlap.
     static SIG_LOCK: Mutex<()> = Mutex::new(());
