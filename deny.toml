@@ -1,0 +1,20 @@
+# libc is the only dependency termtop is allowed to have.
+[graph]
+targets = ["aarch64-unknown-linux-musl", "x86_64-unknown-linux-gnu"]
+
+[advisories]
+unmaintained = "all"
+yanked = "deny"
+
+[licenses]
+allow = ["MIT", "Apache-2.0"]
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+allow = [{ crate = "termtop" }, { crate = "libc" }] # this crate and its one dependency
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
