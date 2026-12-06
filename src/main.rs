@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 mod gpu;
+mod graph;
 mod json;
 mod net;
 mod netlink_sys;
