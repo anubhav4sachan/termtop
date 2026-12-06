@@ -1,0 +1,162 @@
+# termtop: design (v1)
+
+Status: **draft for approval**. Supersedes `docs/PLAN_v1.md` (rev 3), whose Shizuku-deferral, "no throughput" and "no per-core CPU%" statements are now wrong. Rev 3's feature, security and layout detail still stands wherever this document does not say otherwise; the builder should treat both files together until the plan step folds rev 3 in.
+
+## 1. Intent and why
+
+The user runs a broken-screen Motorola Edge 20 Fusion ("motonas") as an always-on home server: unrooted Termux, user `u0_a1`, reached only over `ssh motonas` (Tailscale). They need to see, in one SSH command, what the phone is doing: CPU, GPU, memory, network, storage, battery, processes. Today a slow bash script (`~/bin/status-tui`) does a fraction of this.
+
+The same problem exists for every Termux user: on stock Android 8+ an unprivileged app cannot read `/proc/stat`, `/proc/net/*`, `/sys/class/net`, thermal zones or `/sys/block`, so `htop` shows no total CPU, `bpytop` crashes, `btop`/`bottom` come up blank or empty, and Rust `sysinfo` returns zero CPUs. The user's words: this is "the real problem", and the repo should be useful to as many Termux users as possible.
+
+**termtop = a btop-class TUI that works on unrooted Termux with no Shizuku, no ADB-shell bridge, no root.** It finds the telemetry channels an untrusted app *can* still reach and builds btop's panels from them, and it says plainly what Android does not allow.
+
+Success: on motonas, `termtop` gives a btop-like screen (per-core CPU with history, GPU, memory, network throughput, battery power/ETA, process list) using <1% of one core and a few MB of RAM, installs by copying one static binary, and a Termux user with a different phone gets the same panels or a clearly labelled "unavailable".
+
+## 2. Goals, non-goals, anti-goals
+
+**Goals**
+- Most btop panels, from unprivileged sources only: CPU (per-core, history, frequency), GPU (Mali counters), memory/swap, network (per-interface rx/tx), storage, battery/power, processes (own UID), plus `--once` and `--json`.
+- Lowest possible CPU/RAM; the tool must not be the thing that loads the phone.
+- Publishable: MIT, reproducible static build, CI, `SECURITY.md`, README stating Termux limits honestly.
+- Works across Termux devices; device-specific paths are discovered, not hard-coded.
+
+**Non-goals**
+- Anything needing root, Shizuku, `rish`, or ADB-shell privileges. No optional "privileged mode" in v1.
+- Beating btop/bottom on desktop Linux. (Where `/proc/stat` etc. are readable, termtop may use them as a better source; that is a bonus, not a goal.)
+- Seeing other users' processes, system-wide disk I/O, SoC/GPU temperature, GPU power or VRAM: Android blocks these for untrusted apps. Show "n/a", never invent.
+- Mouse support, themes, config files, plugins, hostname resolution for `--ping`.
+
+**Anti-goals (a failure even if it "works")**
+- Showing a number that is a guess without saying so (CPU% from idle counters is approximate; it is labelled `~` and the method is documented).
+- Anything that can hang the GPU, reboot the phone, leave the terminal broken, or let process names inject escape codes.
+- Leaving files or packages on the phone; `termtop` writes nothing to disk.
+
+## 3. Constraints (measured on motonas as `u0_a1`, kernel 4.14.186, SELinux `untrusted_app_27`)
+
+| Need | Blocked | Reachable channel |
+|---|---|---|
+| Per-core CPU% | `/proc/stat`, `schedstat`, `vmstat`, `pressure` | `/sys/devices/system/cpu/cpuN/cpuidle/state*/time` (µs idle per state): busy% = 1 − Δ(Σ idle time)/Δwall |
+| CPU frequency | `scaling_governor` | `scaling_cur_freq`, `cpuinfo_max_freq`, `cpufreq/stats/time_in_state` (→ frequency histogram), `cpu_capacity` (big/little) |
+| Load, uptime, procs, RAM | `/proc/loadavg`, `/proc/uptime` | `sysinfo(2)`, `/proc/meminfo` |
+| Network rx/tx | `/proc/net/*`, `/sys/class/net` | netlink `RTM_GETLINK` (`IFLA_STATS64`); `ip -s link` already works on the phone, so the socket is permitted |
+| Interface addresses | — | `ip -o addr` (or `RTM_GETADDR`) |
+| Storage | `/proc/diskstats`, `/sys/block`, fs sysfs | `statvfs`; per-own-process I/O from `/proc/<pid>/io` |
+| Processes | other UIDs (only ~11 own processes visible) | own-UID `/proc/<pid>/{stat,io,cmdline,status}` |
+| GPU | every GPU sysfs/procfs node, `dumpsys` | `/dev/mali0` is `rw-rw-rw- u:object_r:gpu_device` → Mali kbase ioctls (see §5.4) |
+| Battery | `power_supply` sysfs | `termux-battery-status` JSON (voltage mV, current µA, charge µAh, %, status, temp) |
+| Wi-Fi | — | `termux-wifi-connectioninfo` (SSID `<unknown ssid>` unless location permission granted) |
+| Temperatures | thermal zones, hwmon | battery temp only |
+| Name resolution | `/etc/resolv.conf` absent (static musl cannot resolve) | IP literals only |
+
+Other facts: `termux-*` calls cost ~0.05-0.08 s CPU and ~0.9 s wall each, so they run on a slow background schedule. Rust spike on the device: 397 KB static musl binary, 356 kB RSS, 2 threads, 12 ms start (Go: 1.9 MB, ~5 MB, 5 threads, 34 ms).
+
+## 4. Approaches considered
+
+1. **Shizuku/`rish` bridge for privileged data** (real `/proc/stat`, net, thermals). Most complete data, but the user rejected it outright, and it excludes most Termux users. *Rejected.*
+2. **Parse `top`/`ps`/`ip`/`dumpsys` output.** Needs no unsafe code, but forks per tick (CPU cost), `top` is itself restricted, and `dumpsys` needs the DUMP permission. *Rejected as the main path;* `ip -s link` stays only as a fallback if netlink fails.
+3. **Unprivileged native readers in Rust: sysfs/procfs files + netlink + Mali ioctls (chosen).** One static binary, no forks on the 1 s tick, covers every panel above. Cost: some numbers are derived (CPU% from idle residency), the GPU path is driver-specific, and the unsafe surface is real.
+4. **Go, Python, or C++.** Go and Python were measured/considered: Go costs 5× the binary and RAM; Python needs a runtime on the phone. *Rejected (Rust 397 KB/356 kB vs Go 1.9 MB/5 MB measured).*
+
+**Decision (user-approved in conversation):** approach 3, Rust, std + `libc` only, `aarch64-unknown-linux-musl`, MIT.
+
+## 5. Design
+
+### 5.1 Architecture (unchanged from rev 3 unless noted)
+- Single-threaded UI loop on `poll(2)` over stdin and a self-pipe (SIGWINCH/SIGTERM/SIGHUP/SIGINT); no async runtime.
+- Small-stack threads: *sensors* (battery, Wi-Fi, `termux-*` forks), *probes* (loopback services, `--ping`) and, only while `--gpu` is on and the GPU box is visible, a dedicated *gpu* thread. The GPU thread is separate so a 1-2 s `termux-*` fork (or an 8 s hung one) can never stall the 1 s GPU cadence. Results are published through `Mutex<Option<T>>` and woken by `Condvar` timeouts; the tick thread only reads cached values and cheap files.
+- `Command` helper: hard timeout (8 s), stdout bounded to 64 KiB, stderr to null.
+- One reused buffer per frame, one `write_all`.
+- All `unsafe` in `src/sys.rs` (termios, ioctl, `sysinfo`, `statvfs`, `kill`, `sigaction`, `localtime_r`, **netlink socket**) and `src/gpu/raw.rs` (**Mali ioctls, `mmap`, `munmap`, `poll`**, behind a mockable trait); every other module is `#![deny(unsafe_code)]`. `gpu/raw.rs` is the only GPU `unsafe`; the rest of `gpu/` (handshake, props, sampler) is safe code tested against a mock, so the risky surface is reviewable in one place.
+- Modules (exact file split and responsibilities in the implementation plan's File Structure): `main`, `cli`, `app`, `panic`, `out`, `snapshot`, `sys`, `gpu/`, `sample/` (cpu, mem, battery, proc), `net/` (netlink, rates, cmd, wifi, probes, sensors), `view/` (text, layout, panels, once), `graph`, `input`, `json`.
+
+### 5.2 CPU panel (new method)
+- Per core: `busy% = 100 × (1 − Δidle_µs / Δwall_µs)` where `idle_µs` = sum of `cpuidle/state*/time`. Total = mean over online cores weighted equally; also shown per cluster (cores grouped by distinct `cpuinfo_max_freq`; motonas = 6 little + 2 big, `cpu_capacity` 366/1024).
+- **Known weakness:** the kernel updates idle time only when a core *exits* an idle state, so a core in one long deep sleep reports no idle time for that interval (looks 100% busy). The sharper form of the problem: a core that is 100% busy (never enters idle) and a core that sleeps the whole interval (never exits idle) both show Δtime = 0 and Δusage = 0, so "carry the previous value" would leave a core stuck at its old reading (80% busy → deep sleep keeps showing 80%; idle → pinned keeps showing 0%). Policy: an ambiguous interval carries the previous value for at most 2 consecutive ticks, after which the core is reported as unknown (`None`, shown `?`). `scaling_cur_freq` is checked as a tie-breaker hint (a pinned core's clock rises, a sleeping core's drops to the floor). The calibration spike (§7, task 1) must explicitly test idle→100%-burn and 100%-busy→sleep transitions and record how many ticks each takes to resolve; clamp to 0-100 and smooth with a short EMA. Values are labelled approximate in the UI and `--json` (`cpu.method: "cpuidle"`).
+- Frequency: current clock bars, plus a "time-in-state" histogram from `cpufreq/stats/time_in_state` (delta since start), the closest unprivileged analogue to btop's frequency view.
+- If `/proc/stat` *is* readable (other devices, desktop Linux), use it instead and set `method: "proc_stat"`.
+- Load: `sysinfo(2)`, with `--load-floor` (pass 15 for MediaTek, whose 15.x idle load is a vendor artifact).
+
+### 5.3 Network panel (new method)
+- Per-interface rx/tx bytes/packets/errors/drops from netlink `RTM_GETLINK` (`IFLA_STATS64`), no fork. A dump with ~25 interfaces spans several `NLM_F_MULTI` datagrams, so the reader loops `recv` until `NLMSG_DONE` with `SO_RCVTIMEO` (1 s) and a total message/byte cap. Addresses come from `RTM_GETADDR` on the same socket every 30 s instead of forking `ip -o addr`; `ip -o addr` stays only as the fallback when netlink is refused. Rates = Δbytes/Δwall with counter-wrap and interface-reset guards.
+- Interfaces on motonas: `wlan0`, `tun0` (Tailscale), `ccmni0-20` (cellular, mostly idle; hide interfaces with zero traffic by default, `--all-ifaces` shows them), `lo`, `dummy0`.
+- Panel: selected interface (cycle with `n`), rx/tx rate, rx/tx graphs, totals since start and since boot (kernel counters), addresses, Tailscale state (CGNAT address on a `tun*`/`tailscale*` interface), Wi-Fi RSSI/speed/band, SSH session count, optional `--ping` latency, loopback service probes (sshd:8022, ntfy:8095 by default).
+- Fallback if netlink is refused on another device: `ip -s link` every 3 s and `ip -o addr` every 30 s (forks; flagged in the UI), then "n/a".
+
+### 5.4 GPU panel (new; opt-in `--gpu`)
+Spike results on motonas (all as `u0_a1`, GPU idle): `open("/dev/mali0", O_RDWR)` works; `VERSION_CHECK` → kernel interface 11.31; `GET_DDK_VERSION` → `K:r32p1-00bet4(GPL)`; `GET_GPUPROPS` → 723-byte key/value stream (product id `0x9093` = Mali-G57, L2 and tiler config, shader-core mask, thread limits); `HWCNT_READER_SETUP` → reader fd (hwver 5, 5120-byte dumps = 20 blocks × 64 words); `mmap` + `DUMP` + `GET_BUFFER` + `PUT_BUFFER` return a sample per call, timestamps ~1.0 s apart, non-zero counters seen in the job-manager, tiler, L2 and shader blocks. No hang or log noise observed.
+
+Design:
+- **Static block:** GPU name from product id, shader core count, L2 size/slices, driver string. Available whenever the node opens *and the driver is whitelisted*, even without `--gpu` counters; for other drivers only the driver string is shown.
+- **Live block (`--gpu`):** request a dump each tick *only while the GPU box is visible*; derive utilization % (active cycles / elapsed cycles at the effective clock), effective GPU clock (active cycles / wall), shader/tiler/L2 activity, history graph.
+- **Safety rules:** handshake first and refuse to run counters unless the driver string is on a whitelist (v1: `r32p1`), the `VERSION_CHECK` interface is 11.x (observed 11.31) and, once `HWCNT_READER_SETUP` has returned the reader fd, `GET_HWVER` on it equals 5 (otherwise close it at once; `GET_HWVER` is a reader-fd ioctl so it cannot come before setup); an unsupported driver gets only the `VERSION_CHECK`/`SET_FLAGS`/`GET_DDK_VERSION` handshake and the UI shows its driver string, never props or counters; on re-showing the panel the previous-sample baseline is discarded so the first sample after a hide shows no value;  never write to any ioctl beyond version/flags/props/hwcnt reader setup/dump/get/put; hold the reader only while visible and tear it down in order `munmap` → close reader fd → close `/dev/mali0` on hide/exit (under `panic = "abort"` `Drop` does not run, so the kernel releases the fds and mapping when the process dies); if any ioctl returns an unexpected errno, disable the GPU panel for the session and show "GPU: counters unavailable (errno N)"; `poll(POLLIN)` with a short timeout before every `GET_BUFFER` so a quiet driver cannot block; sampling runs on the dedicated *gpu* thread (§5.1), never on the UI or sensors threads.
+- **Open item (blocks the live numbers):** which counter word is `GPU_ACTIVE` (and the cycle-count/timestamp words) is not yet identified because the GPU was idle. Needs a calibration run under real GPU load (§7, task 2). Until identified, ship the static block and a raw-activity indicator behind `--gpu`.
+- **GPU processes:** list own-UID processes that hold `/dev/mali0` by `readlink` on `/proc/<pid>/fd/*` only (not `maps`, which can be very large), refreshed every few seconds, not every tick. Untested until a GPU workload runs.
+- **Not available, say so:** GPU temperature, power, VRAM/system GPU memory, other users' GPU clients.
+
+### 5.5 Memory, storage, battery
+- Memory/swap/zram from `/proc/meminfo` (saturating arithmetic). Storage via `statvfs` on `--disk` (default `/data`, fall back to `/`). System disk I/O is shown as "n/a"; per-process read/write bytes come from own-UID `/proc/<pid>/io`.
+- Battery: rev 3 rules unchanged (units, sentinels, `i32::MIN`, EMA reset, ETA bounds, `status` decides direction). Poll every 10 s on the sensors thread.
+
+### 5.6 Processes
+- Own-UID only (~11 on motonas), stated in the panel footer. The I/O column is `read_bytes`/`write_bytes` from `/proc/<pid>/io` (storage I/O, not `rchar`/`wchar`); verified readable for all 11 own processes on motonas; an `EACCES` shows `n/a`, never `0 B/s`. Columns: PID, name, state, CPU%, mem, RSS, threads, I/O rate. Sorting `c` (CPU), `m` (memory), `p` (PID), `i` (I/O), filter `/`, tree `t`, pause `space`, `k`/`K` safe kill. Rev 3 rules for PID-tracking cursor, pause semantics, tree roots and cmdline detail stand.
+- Process CPU% from `utime+stime` deltas over wall time (exact, unlike the system CPU%).
+
+### 5.7 Layout (btop-like)
+```
+┌ termtop ── motonas ── 14:02 ── up 18h ── ts:up ── wifi -52dBm ── bat 87% 0.2W ┐
+├ CPU ~ 12% ─────────────────────────────┬ GPU Mali-G57 MC3 ──────────────────────┤
+│ c0 ██▍      9%  1.2G  ⣀⣀⣤⣶              │ util  ▇▇▁▁▁▁  4%   400MHz (eff)        │
+│ ...c7 ██████ 41% 2.0G                   │ tiler 1%  L2 2%                         │
+│ little: 1.2G  big: 2.0G  load 0.4       │ r32p1, 3 cores, 512K L2                 │
+├ MEM ───────────────────────────────────┬ NET wlan0 ───────────────────────────┤
+│ used 3.1G/5.6G  swap 0.1/2.0G           │ ▼ 1.2 MB/s ⣀⣤⣶  ▲ 80 KB/s ⣀⣀⣤         │
+│ /data 41G/108G                          │ tun0 100.x.x.x  ssh sessions 2         │
+├ PROC (own UID) ────────────────────────────────────────────────────────────────┤
+│ PID   NAME          CPU%  MEM   RSS  THR  IO                                    │
+└─────────────────────────────────────────────────────────────────────────────────┘
+```
+Width ≥100: two columns; 60-99: stacked; <60: compact. Height: process table keeps ≥5 rows; drop graphs → net box → storage detail → collapse boxes. 80×24 must still show header, cores, memory, power and 5 processes. 256-color, `NO_COLOR` honored, ANSI-aware width math, re-layout on SIGWINCH.
+
+### 5.8 Output modes and flags
+`--once` (bash-compatible 5-line summary; meant to run from `.bashrc` on every SSH login, so it takes a fast path: battery, `sysinfo`, meminfo and `statvfs` only, with no 300 ms CPU window, Wi-Fi command, netlink, probes or GPU), `--json` (snapshot; two CPU samples ~300 ms apart; `null` for anything unavailable, never `0`; adds `cpu.method`, `gpu`, `net.ifaces[]`), plus `--interval` (min 100 ms), `--sensor-interval` (min 5 s), `--name`, `--svc`, `--ping`, `--disk`, `--load-floor`, `--no-cmdline`, `--wifi-details` (JSON only: adds SSID/BSSID **if the OS returns them**; never prompts for or grants a permission), `--gpu`, `--all-ifaces`, `--version`, `--help`.
+
+### 5.9 Security
+Rev 3's nine items stand (terminal-injection `clean()`, safe kill with ancestor/`sshd*` protection and start-time recheck, no cmdline in table/JSON, privacy of BSSID/SSID, bounded reads, panic-hook terminal restore with `RAW_ENTERED` guard, IP-literal `--ping`, release hygiene, hardened command strings). Changes:
+- The Shizuku rule (item 9) is deleted; there is no privileged mode.
+- New: the **unsafe-surface rule**. `unsafe` only in `sys.rs` and `gpu/raw.rs`; every ioctl number and struct size has a unit test (size and `_IOC` encoding) and a comment citing the kbase header version; `gpu/` is gated by the driver whitelist and `--gpu`.
+- New: netlink input is untrusted-length data: validate `nlmsg_len`, attribute lengths and alignment before slicing; cap total message size.
+- `clean()` also covers interface names from the kernel.
+
+### 5.10 Efficiency
+Tick reads only small files plus one netlink `recv` and (with `--gpu`) one counter dump; no forks. `termux-*` and `ip` run on the slow schedule (battery 10 s, Wi-Fi 20 s, addresses 30 s, ping 5 s). Release profile `opt-level="s"`, LTO fat, codegen-units 1, `panic="abort"`, strip. Targets: binary < 1 MB, RSS < 4 MB, idle CPU < 1% of one core including children. Measured on-device before release; intervals adjusted if missed.
+
+### 5.11 Build and release
+`aarch64-unknown-linux-musl`, static, `rust-lld`, `Cargo.lock` committed, `--locked`. CI: fmt, clippy `-D warnings`, test, `cargo audit`, `cargo deny` (only `libc`), pinned actions, checksums, provenance, `SECURITY.md`. README states what Android blocks. Crate-name availability checked before publishing.
+
+## 6. Deliberate calls made by me (not the user's; flag if wrong)
+- Idle-hide of cellular `ccmni*` interfaces by default; `n` cycles the selected interface.
+- GPU counters are opt-in (`--gpu`) rather than default, because the ioctl path is driver-specific.
+- `--json` is a snapshot, not a stream.
+- Per-process I/O column uses `/proc/<pid>/io` read/write bytes, not block-level I/O.
+- Whitelist-only GPU driver strategy: unknown drivers get static info or nothing, never counters.
+
+## 7. Plan-ordering requirement (first tasks, before any UI work)
+Three verification spikes decide design details; the implementation plan must put them first and have each end in a go/no-go result recorded in this document:
+1. **CPU calibration:** duty-cycle burners (0/25/50/75/100%) pinned with `taskset`; compare cpuidle-derived busy% to the known load; tune ambiguity handling and smoothing; if error stays > ~10 points, change the label from `~` to "estimate" and widen smoothing.
+2. **GPU calibration:** identify `GPU_ACTIVE` and cycle words under real GPU load (needs a GPU workload on the phone, see open questions); confirm utilization tracks load.
+3. **Netlink from Rust:** `RTM_GETLINK` dump with `IFLA_STATS64` as `u0_a1`; confirm counters match `ip -s link`; confirm wrap handling.
+
+Spike binaries are throwaway; each deployed file is removed from the phone afterwards and the baseline in the cleanup memory (95 packages, `$HOME` listing) re-verified.
+
+## 8. Verification
+- Unit tests: rev 3 list, plus cpuidle delta/ambiguity logic, netlink message parser (including truncated/oversized/hostile buffers), ioctl number/size encoding, hwcnt block parsing, rate math with counter wrap.
+- Security tests: rev 3 list, plus GPU whitelist refusal, ioctl errno path disables the panel, reader closed on exit and on panic.
+- On device: real SSH PTY, clean exit on `q`/Ctrl-C/SIGTERM/dropped SSH, resize, `--once`/`--json` vs `termux-battery-status`, `df`, `uptime`, `ip -s link`; CPU, RSS and binary size meet targets; phone matches the cleanup baseline afterwards.
+
+## 9. Left to the builder
+Exact bar/graph glyph choices and colors, key bindings beyond those listed, internal buffer sizes, ring-buffer lengths, the smoothing constants once calibrated, and the file-level split inside each module.
+
+## 10. Decisions from the user (2026-12-06)
+1. **GPU calibration workload: approved.** The user allows a GPU workload (their llama-server with Vulkan/OpenCL, or another test app) on motonas for about a minute during calibration. It must be stopped and removed afterwards, and the phone re-checked against the cleanup baseline.
+2. **Wi-Fi SSID: deferred to the next release.** v1 shows RSSI, speed and band only, and a hint when the SSID is `<unknown ssid>`. No permission is granted on the phone. Tracked as feature request https://github.com/anubhav4sachan/termtop/issues/1.
+3. **CPU% accuracy fallback: publish as "estimate".** If cpuidle-derived CPU% is off by more than ~10 points after calibration, ship it labelled "estimate" with the method documented, not hidden.
