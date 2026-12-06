@@ -1,6 +1,7 @@
 //! Own-UID process sampler from `/proc/<pid>/{stat,io,cmdline}` (reused buffers, bounded reads).
 
 use super::read::{read_bounded_max, read_into};
+use crate::view::text::clean;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -87,11 +88,11 @@ fn parse_io(s: &str) -> Option<(u64, u64)> {
 }
 
 /// The command line of `pid` (NULs become spaces), at most 4 KiB; empty if unreadable.
-/// Untrusted text: Task 8 wraps this with `clean()` at the render boundary.
+/// Untrusted text, so it is `clean()`ed here (after NUL→space, which would otherwise drop the NULs).
 pub fn read_cmdline(root: &Path, pid: u32) -> String {
     let raw = read_bounded_max(&root.join(pid.to_string()).join("cmdline"), CMDLINE_MAX)
         .unwrap_or_default();
-    raw.replace('\0', " ").trim_end().to_string()
+    clean(&raw.replace('\0', " ")).trim_end().to_string()
 }
 
 struct Prev {
@@ -444,8 +445,10 @@ mod tests {
     }
 
     #[test]
-    fn cmdline_nul_to_space_and_bounded() {
+    fn cmdline_nul_to_space_then_cleaned() {
         assert_eq!(read_cmdline(&fixtures(), 5320), "com.termux --flag value");
+        // NULs become spaces first, then ESC/BEL are dropped (leaving inert text).
+        assert_eq!(read_cmdline(&fixtures(), 6001), "a ]0;pwn b");
         assert_eq!(read_cmdline(&fixtures(), 424_242), ""); // missing
         let sc = Scratch::new("cmdcap");
         fs::create_dir_all(sc.0.join("7")).unwrap();
