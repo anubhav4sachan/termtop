@@ -230,7 +230,9 @@ fn worker(w: &Wake, every: Duration, mut job: Job) {
     let every = every.max(MIN_EVERY);
     let mut seen_resumes = lock(&w.ctl).resumes;
     loop {
-        let resumed = {
+        // `kicks` is read before the job runs: a kick that lands while a slow command is in
+        // flight must still trigger another poll afterwards.
+        let (resumed, seen_kicks) = {
             let mut g = lock(&w.ctl);
             if g.paused && !g.stop {
                 g =
@@ -240,11 +242,13 @@ fn worker(w: &Wake, every: Duration, mut job: Job) {
             if g.stop {
                 return;
             }
-            std::mem::replace(&mut seen_resumes, g.resumes) != g.resumes
+            (
+                std::mem::replace(&mut seen_resumes, g.resumes) != g.resumes,
+                g.kicks,
+            )
         };
         job(resumed);
         let g = lock(&w.ctl);
-        let seen_kicks = g.kicks;
         // sleep until the interval ends, or a kick, a pause or a stop arrives
         let _ =
             w.cv.wait_timeout_while(g, every, |c| !c.stop && !c.paused && c.kicks == seen_kicks);
@@ -565,6 +569,30 @@ mod tests {
         s.stop();
         let n = runs(&f);
         assert!((1..=10).contains(&n), "{n} runs in 400 ms");
+        let _ = std::fs::remove_file(&f);
+    }
+
+    #[test]
+    fn kick_during_a_slow_poll_is_not_swallowed() {
+        let f = tmp("inflight");
+        let mut c = cfg(); // interval 1 h: only a kick can cause a second run
+        c.battery_cmd = argv(&[
+            "sh",
+            "-c",
+            &format!(
+                r#"echo x >> {}; sleep 0.3; echo '{{"percentage":50}}'"#,
+                f.display()
+            ),
+        ]);
+        let (s, _sh) = Sensors::spawn(c);
+        wait(|| (runs(&f) == 1).then_some(()), Duration::from_secs(2)).expect("first poll started");
+        s.kick(); // arrives while that poll is still sleeping
+        let again = wait(
+            || (runs(&f) >= 2).then_some(()),
+            Duration::from_millis(1500),
+        );
+        assert!(again.is_some(), "the in-flight kick was absorbed");
+        s.stop();
         let _ = std::fs::remove_file(&f);
     }
 }
