@@ -1,0 +1,10 @@
+1: lo    inet 127.0.0.1/8 scope host lo\       valid_lft forever preferred_lft forever
+1: lo    inet6 ::1/128 scope host \       valid_lft forever preferred_lft forever
+24: dummy0    inet6 fe80::1/64 scope link \       valid_lft forever preferred_lft forever
+32: wlan0    inet 192.0.2.70/24 brd 192.0.2.255 scope global wlan0\       valid_lft forever preferred_lft forever
+32: wlan0    inet6 2001:db8:0:1:d9d6:a5ea:177d:210f/64 scope global temporary dynamic \       valid_lft 3577sec preferred_lft 3577sec
+32: wlan0    inet6 2001:db8:0:1:309c:58ff:febf:7f10/64 scope global dynamic mngtmpaddr \       valid_lft 3577sec preferred_lft 3577sec
+32: wlan0    inet6 fe80::1/64 scope link \       valid_lft forever preferred_lft forever
+39: tun0    inet 100.64.0.7/32 scope global tun0\       valid_lft forever preferred_lft forever
+39: tun0    inet6 fd7a:115c:a1e0::7/128 scope global \       valid_lft forever preferred_lft forever
+39: tun0    inet6 fe80::1/64 scope link stable-privacy \       valid_lft forever preferred_lft forever
