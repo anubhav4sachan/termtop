@@ -36,6 +36,7 @@ Success: on motonas, `termtop` gives a btop-like screen (per-core CPU with histo
 | Need | Blocked | Reachable channel |
 |---|---|---|
 | Per-core CPU% | `/proc/stat`, `schedstat`, `vmstat`, `pressure` | `/sys/devices/system/cpu/cpuN/cpuidle/state*/time` (µs idle per state): busy% = 1 − Δ(Σ idle time)/Δwall |
+| Per-core instantaneous load (MediaTek kernels only) | most other `rq-stats/*` files | `/sys/devices/system/cpu/rq-stats/cpu_normalized_load`: `cpu(N): load(rel/abs) = R/A`; `R` is load relative to the current clock (0-100). Used only to resolve ambiguous cpuidle ticks |
 | CPU frequency | `scaling_governor` | `scaling_cur_freq`, `cpuinfo_max_freq`, `cpufreq/stats/time_in_state` (→ frequency histogram), `cpu_capacity` (big/little) |
 | Load, uptime, procs, RAM | `/proc/loadavg`, `/proc/uptime` | `sysinfo(2)`, `/proc/meminfo` |
 | Network rx/tx | `/proc/net/*`, `/sys/class/net` | netlink `RTM_GETLINK` (`IFLA_STATS64`); `ip -s link` already works on the phone, so the socket is permitted |
@@ -71,7 +72,7 @@ Other facts: `termux-*` calls cost ~0.05-0.08 s CPU and ~0.9 s wall each, so the
 
 ### 5.2 CPU panel (new method)
 - Per core: `busy% = 100 × (1 − Δidle_µs / Δwall_µs)` where `idle_µs` = sum of `cpuidle/state*/time`. Total = mean over online cores weighted equally; also shown per cluster (cores grouped by distinct `cpuinfo_max_freq`; motonas = 6 little + 2 big, `cpu_capacity` 366/1024).
-- **Known weakness:** the kernel updates idle time only when a core *exits* an idle state, so a core in one long deep sleep reports no idle time for that interval (looks 100% busy). The sharper form of the problem: a core that is 100% busy (never enters idle) and a core that sleeps the whole interval (never exits idle) both show Δtime = 0 and Δusage = 0, so "carry the previous value" would leave a core stuck at its old reading (80% busy → deep sleep keeps showing 80%; idle → pinned keeps showing 0%). Policy: an ambiguous interval carries the previous value for at most 2 consecutive ticks, after which the core is reported as unknown (`None`, shown `?`). `scaling_cur_freq` is checked as a tie-breaker hint (a pinned core's clock rises, a sleeping core's drops to the floor). The calibration spike (§7, task 1) must explicitly test idle→100%-burn and 100%-busy→sleep transitions and record how many ticks each takes to resolve; clamp to 0-100 and smooth with a short EMA. Values are labelled approximate in the UI and `--json` (`cpu.method: "cpuidle"`).
+- **Known weakness:** the kernel updates idle time only when a core *exits* an idle state, so a core in one long deep sleep reports no idle time for that interval (looks 100% busy). The sharper form of the problem: a core that is 100% busy (never enters idle) and a core that sleeps the whole interval (never exits idle) both show Δtime = 0 and Δusage = 0, so "carry the previous value" would leave a core stuck at its old reading (80% busy → deep sleep keeps showing 80%; idle → pinned keeps showing 0%). Policy: when `rq-stats/cpu_normalized_load` is readable (MediaTek), an ambiguous interval takes that file's `rel` value for the core (100 for a pinned core, 0 for a sleeping one). Otherwise it carries the previous value for at most 2 consecutive ticks and then reports the core as unknown (`None`, shown `?`). `scaling_cur_freq` was evaluated as a tie-breaker and rejected: cluster clocks are shared, so a sleeping core in a busy cluster would read as busy (§11). The calibration spike (§7, task 1) must explicitly test idle→100%-burn and 100%-busy→sleep transitions and record how many ticks each takes to resolve; clamp to 0-100 and smooth with a short EMA. Values are labelled approximate in the UI and `--json` (`cpu.method: "cpuidle"`).
 - Frequency: current clock bars, plus a "time-in-state" histogram from `cpufreq/stats/time_in_state` (delta since start), the closest unprivileged analogue to btop's frequency view.
 - If `/proc/stat` *is* readable (other devices, desktop Linux), use it instead and set `method: "proc_stat"`.
 - Load: `sysinfo(2)`, with `--load-floor` (pass 15 for MediaTek, whose 15.x idle load is a vendor artifact).
@@ -160,3 +161,21 @@ Exact bar/graph glyph choices and colors, key bindings beyond those listed, inte
 1. **GPU calibration workload: approved.** The user allows a GPU workload (their llama-server with Vulkan/OpenCL, or another test app) on motonas for about a minute during calibration. It must be stopped and removed afterwards, and the phone re-checked against the cleanup baseline.
 2. **Wi-Fi SSID: deferred to the next release.** v1 shows RSSI, speed and band only, and a hint when the SSID is `<unknown ssid>`. No permission is granted on the phone. Tracked as feature request https://github.com/anubhav4sachan/termtop/issues/1.
 3. **CPU% accuracy fallback: publish as "estimate".** If cpuidle-derived CPU% is off by more than ~10 points after calibration, ship it labelled "estimate" with the method documented, not hidden.
+
+## 11. Spike results (2026-12-06, motonas, Task 2)
+
+**CPU calibration.** The shipped sampler (`sample::cpu`, cpuidle + `rq-stats` tie-break, `CPU_EMA = 0.5`, 1 s tick) was run on the phone against a duty-cycle burner pinned with `taskset` to little core 2 (100 ms period), sampler pinned to core 7. Mean busy% of core 2 over ticks 3-12:
+
+| Burner duty | Measured mean | Unknown ticks |
+|---|---|---|
+| 0% | 1.8 | 0 |
+| 25% | 25.1 | 0 |
+| 50% | 49.4 | 0 |
+| 75% | 73.8 | 0 |
+| 100% | 100 | 0 |
+
+- **Target core error: 0.2-1.8 points.** Idle cores that sleep for long stretches are noisier because the kernel adds a sleep's residency only when the core wakes: with the system idle, non-target cores read a mean of 4-11% against a true ~2-3% (isolated spikes up to 30-50%). Mean absolute error over all cores and scenarios was 4-6 points (offline replay of 4 traces, 592 ticks), under the 10-point bar, so the UI keeps the `~` label; "estimate" wording is not needed (user decision 3).
+- **Ambiguity (the review's concern is real).** At 100% burn `Δtime = Δusage = 0`, identical to a core in one long sleep. With the carry-2-then-unknown policy alone, a pinned core showed unknown for the whole burn (5% of all ticks unknown across scenarios). `scaling_cur_freq` does not disambiguate (cluster-wide clock; offline replay got worse, MAE 8.8-10.5 in the transition trace versus 5.4). The MediaTek `rq-stats/cpu_normalized_load` file does: pinned core reads 100, sleeping core 0, so unknown ticks drop to 0%. Other devices without that file keep the carry-then-unknown policy.
+- **Transitions.** Idle to 100% burn: the first tick already reads the new load via the tie-break (unknown with carry-only). 100% burn to idle: 100, 98, 50, 25, 13, 7, 4 over the following seconds with EMA 0.5 (about 3 ticks to resolve). EMA 0.3 was slower (35% after 3 ticks) for a ~0.5 point accuracy gain, so 0.5 stays.
+- **Not adopted:** windowed averaging over N ticks (N=3-5) lowers noise by about 1 point but delays response by N seconds; `rel`-only readings (instantaneous) alias with duty cycles (MAE 15-40 on duty-cycled loads).
+- **Per-core data cost:** one read of `cpu_normalized_load` plus 2-3 small files per core per tick; no forks.
