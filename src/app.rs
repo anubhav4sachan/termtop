@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// How long a lone ESC waits to see whether it starts an arrow key.
-const ESC_WAIT_MS: i32 = 50;
+const ESC_WAIT: Duration = Duration::from_millis(50);
 /// Exit status of a quiet signal exit is this plus the signal number.
 const SIGNAL_EXIT_BASE: i32 = 128;
 const ENTER: &[u8] = b"\x1b[?1049h\x1b[?25l";
@@ -34,6 +34,8 @@ pub struct App {
     buf: Vec<u8>,
     /// The terminal changed size: wipe it once before the next frame.
     clear: bool,
+    /// Set when a key resumed sampling; the loop restarts the tick clock and clears it.
+    resumed: bool,
 }
 
 pub fn sensor_cfg(cfg: &Config) -> SensorCfg {
@@ -58,6 +60,7 @@ impl App {
             me: std::process::id(),
             buf: Vec::new(),
             clear: true,
+            resumed: false,
         }
     }
 
@@ -71,17 +74,21 @@ impl App {
 
     /// Applies one key; `Some(code)` means exit now.
     fn on_key(&mut self, key: Key, now: Instant) -> Option<i32> {
-        match self
+        let effect = self
             .st
             .ui
-            .handle(key, &self.st.procs, self.me, &self.proc_root)
-        {
+            .handle(key, &self.st.procs, self.me, &self.proc_root);
+        // sort, tree and filter keys change the visible rows: keep the cursor on one of them
+        // now, not at the next tick (there is none while paused)
+        self.st.ui.table.update(&self.st.procs);
+        match effect {
             Effect::None => {}
             Effect::Quit => return Some(0),
             Effect::Paused(true) => self.col.set_paused(true),
             Effect::Paused(false) => {
                 // `set_paused(false)` takes fresh baselines: a pause is not a rate window
                 self.col.set_paused(false);
+                self.resumed = true;
                 self.on_tick(now);
             }
             Effect::Kill { target, sig } => {
@@ -119,6 +126,7 @@ impl App {
     /// Runs until the user quits, stdin or stdout goes away, or a terminating signal arrives.
     fn run_loop(&mut self, sig_fd: RawFd) -> i32 {
         let mut keys = KeyState::default();
+        let mut pending_since: Option<Instant> = None;
         let mut next_tick = Instant::now();
         let mut buf = [0u8; 256];
         let mut dirty = true;
@@ -132,11 +140,7 @@ impl App {
                     .as_millis()
                     .min(i32::MAX as u128) as i32
             };
-            let wait = match (keys.has_pending(), tick_wait) {
-                (true, -1) => ESC_WAIT_MS,
-                (true, t) => t.min(ESC_WAIT_MS),
-                (false, t) => t,
-            };
+            let wait = poll_wait(tick_wait, esc_left(pending_since, now));
             let ready = match sys::wait_readable(&[libc::STDIN_FILENO, sig_fd], wait) {
                 Ok(r) => r,
                 Err(e) => return fail("poll", &e),
@@ -161,17 +165,22 @@ impl App {
                     Err(e) if e.raw_os_error() == Some(libc::EIO) => return 0,
                     Err(e) => return fail("read", &e),
                 }
-            } else if keys.has_pending() && !ready[1] && wait == ESC_WAIT_MS {
+            } else if esc_left(pending_since, Instant::now()) == Some(Duration::ZERO) {
+                // the grace really ran out (an interrupted poll returns early and is not it)
                 pressed = parse_keys(&[], &mut keys);
             }
-            let was_paused = self.st.ui.paused;
+            if !keys.has_pending() {
+                pending_since = None;
+            } else if pending_since.is_none() || ready[0] {
+                pending_since = Some(Instant::now()); // the grace restarts with each new byte
+            }
             for k in pressed {
                 dirty = true;
                 if let Some(code) = self.on_key(k, Instant::now()) {
                     return code;
                 }
             }
-            if was_paused && !self.st.ui.paused {
+            if std::mem::take(&mut self.resumed) {
                 next_tick = Instant::now() + self.interval; // `on_key` just took the baseline
             }
             let now = Instant::now();
@@ -189,6 +198,25 @@ impl App {
                 }
             }
         }
+    }
+}
+
+/// Time left of the ESC grace; `None` when no sequence is pending.
+fn esc_left(pending_since: Option<Instant>, now: Instant) -> Option<Duration> {
+    pending_since.map(|t| ESC_WAIT.saturating_sub(now.saturating_duration_since(t)))
+}
+
+/// Milliseconds `poll` may block: until the tick (-1 = none, paused) or the end of the ESC
+/// grace, whichever comes first.
+fn poll_wait(tick_wait: i32, esc_left: Option<Duration>) -> i32 {
+    let Some(left) = esc_left else {
+        return tick_wait;
+    };
+    let ms = left.as_micros().div_ceil(1000) as i32;
+    if tick_wait < 0 {
+        ms
+    } else {
+        tick_wait.min(ms)
     }
 }
 
@@ -316,6 +344,92 @@ mod tests {
         a.col.set_paused(true);
         a.col.set_paused(false);
         assert!(!a.col.cpu_has_baseline(), "the CPU sampler starts over too");
+        a.col.stop();
+    }
+
+    fn type_keys(a: &mut App, t: Instant, keys: &str) {
+        for c in keys.chars() {
+            a.on_key(Key::Char(c), t);
+        }
+    }
+
+    #[test]
+    fn filtering_moves_the_cursor_without_waiting_for_a_tick() {
+        // paused: no tick will come, so the keys alone must keep cursor and rows in step
+        let mut a = app();
+        let t = Instant::now();
+        a.on_tick(t);
+        a.on_key(Key::Char(' '), t);
+        let hidden = a.st.ui.table.selected().unwrap();
+        let (keep, text) = if hidden == 5320 {
+            (6001, "a b")
+        } else {
+            (5320, "termux")
+        };
+        type_keys(&mut a, t, &format!("/{text}"));
+        assert_eq!(
+            a.st.ui.table.selected(),
+            Some(keep),
+            "cursor is on a visible row"
+        );
+        a.col.stop();
+    }
+
+    #[test]
+    fn kill_never_targets_a_process_the_filter_hides() {
+        let mut a = app();
+        let t = Instant::now();
+        a.on_tick(t);
+        a.on_key(Key::Char(' '), t);
+        type_keys(&mut a, t, "/zzz");
+        a.on_key(Key::Enter, t);
+        assert_eq!(a.st.ui.table.selected(), None);
+        a.on_key(Key::Char('k'), t);
+        assert!(
+            !matches!(a.st.ui.mode, crate::controls::Mode::Kill(_)),
+            "no prompt for a hidden process"
+        );
+        a.col.stop();
+    }
+
+    #[test]
+    fn esc_grace_is_measured_from_when_the_byte_arrived() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        assert_eq!(esc_left(None, t0), None);
+        assert_eq!(esc_left(Some(t0), t0), Some(ESC_WAIT));
+        assert_eq!(esc_left(Some(t0), t0 + ms(20)), Some(ms(30)));
+        assert_eq!(esc_left(Some(t0), t0 + ms(80)), Some(Duration::ZERO), "due");
+    }
+
+    #[test]
+    fn poll_waits_for_the_tick_or_the_esc_grace_whichever_is_first() {
+        let ms = Duration::from_millis;
+        assert_eq!(poll_wait(-1, None), -1, "paused, nothing pending: block");
+        assert_eq!(poll_wait(700, None), 700);
+        assert_eq!(poll_wait(-1, Some(ms(30))), 30);
+        assert_eq!(poll_wait(10, Some(ms(30))), 10, "tick first");
+        assert_eq!(poll_wait(700, Some(ms(30))), 30, "grace first");
+        assert_eq!(poll_wait(700, Some(Duration::ZERO)), 0, "already due");
+        assert_eq!(
+            poll_wait(-1, Some(Duration::from_micros(1500))),
+            2,
+            "rounds up"
+        );
+    }
+
+    #[test]
+    fn a_pause_and_resume_in_one_read_still_restarts_the_tick_clock() {
+        let mut a = app();
+        let t = Instant::now();
+        a.on_tick(t);
+        a.on_key(Key::Char(' '), t);
+        a.on_key(Key::Char(' '), t);
+        assert!(
+            std::mem::take(&mut a.resumed),
+            "the loop must push next_tick forward"
+        );
+        assert!(!std::mem::take(&mut a.resumed), "once");
         a.col.stop();
     }
 

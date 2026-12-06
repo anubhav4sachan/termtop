@@ -71,6 +71,23 @@ impl Default for Config {
 
 pub const MIN_INTERVAL: Duration = Duration::from_millis(100);
 pub const MIN_SENSOR_INTERVAL: Duration = Duration::from_secs(5);
+/// Upper bound for both intervals: far above any use, far below `Duration`/`Instant` overflow.
+pub const MAX_INTERVAL: Duration = Duration::from_secs(24 * 3600);
+
+/// Flags that take no value; `--json=false` is an error, not a silent `--json`.
+const SWITCHES: &[&str] = &[
+    "--no-cmdline",
+    "--json",
+    "--once",
+    "--gpu",
+    "--all-ifaces",
+    "--wifi-details",
+    "--version",
+    "--help",
+    "--selftest-status",
+    "--selftest-panic",
+    "--selftest-panic-thread",
+];
 
 /// `500ms`, `2s` or a bare number of seconds (digits only).
 pub fn parse_duration(s: &str) -> Result<Duration, String> {
@@ -100,6 +117,9 @@ pub fn parse_args(args: &[String]) -> Result<Config, String> {
             Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
             _ => (arg.as_str(), None),
         };
+        if inline.is_some() && SWITCHES.contains(&flag) {
+            return Err(format!("{flag} takes no value"));
+        }
         let mut value = || {
             inline
                 .clone()
@@ -112,14 +132,14 @@ pub fn parse_args(args: &[String]) -> Result<Config, String> {
                 if d.is_zero() {
                     return Err("--interval must be above 0".into());
                 }
-                c.interval = d.max(MIN_INTERVAL);
+                c.interval = d.clamp(MIN_INTERVAL, MAX_INTERVAL);
             }
             "--sensor-interval" => {
                 let d = parse_duration(&value()?)?;
                 if d.is_zero() {
                     return Err("--sensor-interval must be above 0".into());
                 }
-                c.sensor_interval = d.max(MIN_SENSOR_INTERVAL);
+                c.sensor_interval = d.clamp(MIN_SENSOR_INTERVAL, MAX_INTERVAL);
             }
             "--svc" => c.svcs = parse_svcs(&value()?)?,
             "--ping" => c.ping = Some(parse_ping(&value()?)?),
@@ -192,6 +212,7 @@ D is 500ms, 2s or a number of seconds.
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     fn parse(a: &[&str]) -> Result<Config, String> {
         parse_args(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>())
@@ -366,5 +387,40 @@ mod tests {
             parse(&["--selftest-panic-thread"]).unwrap().selftest,
             Selftest::PanicThread
         );
+    }
+
+    #[test]
+    fn absurd_intervals_are_clamped_not_a_panic_later() {
+        // Duration * 3 and Instant + Duration both panic on overflow
+        let c = parse(&[
+            "--sensor-interval",
+            "18446744073709551615s",
+            "--interval",
+            "18446744073709551615s",
+        ])
+        .unwrap();
+        assert_eq!(c.sensor_interval, MAX_INTERVAL);
+        assert_eq!(c.interval, MAX_INTERVAL);
+        let _ = Instant::now() + c.interval;
+        let _ = c.sensor_interval * 3;
+    }
+
+    #[test]
+    fn switches_reject_an_inline_value() {
+        for bad in [
+            "--json=false",
+            "--help=foo",
+            "--once=1",
+            "--gpu=no",
+            "--no-cmdline=0",
+            "--all-ifaces=x",
+            "--version=1",
+        ] {
+            assert!(
+                parse(&[bad]).unwrap_err().contains("takes no value"),
+                "{bad}"
+            );
+        }
+        assert!(parse(&["--name=x"]).is_ok(), "value flags still take =");
     }
 }

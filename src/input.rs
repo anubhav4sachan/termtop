@@ -52,6 +52,12 @@ pub fn parse_keys(buf: &[u8], state: &mut KeyState) -> Vec<Key> {
                     while j < data.len() && j - i <= MAX_SEQ && (0x20..=0x3f).contains(&data[j]) {
                         j += 1;
                     }
+                    if j - i > MAX_SEQ {
+                        // overlong: not a key we know; drop it whole instead of leaking its tail
+                        while j < data.len() && (0x20..=0x3f).contains(&data[j]) {
+                            j += 1;
+                        }
+                    }
                     match data.get(j) {
                         None if !timed_out && j - i <= MAX_SEQ => {
                             state.pending = data[i..].to_vec();
@@ -213,13 +219,10 @@ impl Table {
         .then(a.pid.cmp(&b.pid))
     }
 
-    fn matches(&self, p: &Proc) -> bool {
-        self.filter.is_empty() || p.name.to_lowercase().contains(&self.filter.to_lowercase())
-    }
-
     pub fn rows(&self, procs: &[Proc]) -> Vec<Row> {
+        let needle = self.filter.to_lowercase(); // once, not per process
         let mut idx: Vec<usize> = (0..procs.len())
-            .filter(|&i| self.matches(&procs[i]))
+            .filter(|&i| needle.is_empty() || procs[i].name.to_lowercase().contains(&needle))
             .collect();
         idx.sort_by(|&a, &b| self.compare(&procs[a], &procs[b]));
         if !self.tree {
@@ -323,6 +326,16 @@ mod tests {
 
     fn pids(t: &Table, procs: &[Proc]) -> Vec<u32> {
         t.visible(procs).into_iter().map(|i| procs[i].pid).collect()
+    }
+
+    #[test]
+    fn an_overlong_csi_is_dropped_whole_not_leaked_as_keys() {
+        // 40 parameter bytes (incl. '/', which would open the filter) then a final byte
+        let mut seq = b"\x1b[".to_vec();
+        seq.extend(b"1;/".iter().cycle().take(40));
+        seq.push(b'~');
+        seq.extend(b"q");
+        assert_eq!(keys(&seq), vec![Key::Char('q')]);
     }
 
     #[test]
