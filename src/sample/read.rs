@@ -34,7 +34,9 @@ const CHUNK: usize = 8192;
 
 /// `read` into `buf` up to `max` bytes. A short read ends it: procfs and sysfs return a whole
 /// file per `read`, and asking again just to see EOF doubles the syscalls (and `read_to_end`
-/// on a `Take` probes with tiny reads, several per file). Only meant for those files.
+/// on a `Take` probes with tiny reads, several per file). Only meant for those files: a
+/// multi-record `seq_file` (`/proc/cpuinfo`, `/proc/net/*`, `maps`) can return a short read at a
+/// page boundary before EOF, so none of those may be read with this.
 fn fill<R: Read>(mut r: R, max: usize, buf: &mut Vec<u8>) -> io::Result<()> {
     buf.clear();
     let mut cap = CHUNK.min(max);

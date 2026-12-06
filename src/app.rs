@@ -81,6 +81,13 @@ impl App {
         // sort, tree and filter keys change the visible rows: keep the cursor on one of them
         // now, not at the next tick (there is none while paused)
         self.st.ui.table.update(&self.st.procs);
+        self.col.refresh_cmdline(&mut self.st);
+        // `n` counts presses, not positions: keep it inside the interfaces visible now, so one
+        // that shows up later does not turn old presses into a focus jump
+        let shown = self.st.visible_ifaces().len();
+        if shown > 0 {
+            self.st.ui.iface_sel %= shown;
+        }
         match effect {
             Effect::None => {}
             Effect::Quit => return Some(0),
@@ -372,6 +379,41 @@ mod tests {
             Some(keep),
             "cursor is on a visible row"
         );
+        a.col.stop();
+    }
+
+    #[test]
+    fn the_detail_cmdline_follows_the_cursor_between_ticks() {
+        let mut a = app();
+        let t = Instant::now();
+        a.on_tick(t);
+        a.on_key(Key::Char(' '), t); // paused: no tick will refresh anything
+        let first = a.st.ui.table.selected().unwrap();
+        let cmd = |pid| if pid == 5320 { "com.termux" } else { "a" };
+        assert!(a.st.cmdline.as_deref().unwrap().starts_with(cmd(first)));
+        a.on_key(Key::Down, t);
+        let second = a.st.ui.table.selected().unwrap();
+        assert_ne!(first, second, "the cursor moved");
+        assert!(
+            a.st.cmdline.as_deref().unwrap().starts_with(cmd(second)),
+            "cmdline {:?} belongs to pid {second}",
+            a.st.cmdline
+        );
+        a.col.stop();
+    }
+
+    #[test]
+    fn n_never_stores_a_position_past_the_visible_interfaces() {
+        // one visible interface: pressing n must not bank a step that a second interface,
+        // appearing later, would turn into a focus jump
+        let mut a = app();
+        let t = Instant::now();
+        a.st.ifaces = crate::view::state::demo::state().ifaces;
+        assert_eq!(a.st.visible_ifaces().len(), 1);
+        a.on_key(Key::Char('n'), t);
+        a.on_key(Key::Char('n'), t);
+        a.st.all_ifaces = true; // a second one becomes visible
+        assert_eq!(a.st.ui.iface_sel, 0, "focus stays on the first");
         a.col.stop();
     }
 

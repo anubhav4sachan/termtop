@@ -139,6 +139,11 @@ impl Collector {
 
         st.procs = self.procs.sample(now);
         st.ui.table.update(&st.procs);
+        self.refresh_cmdline(st);
+    }
+
+    /// The detail line's command line, for whichever process the cursor is on now.
+    pub fn refresh_cmdline(&self, st: &mut State) {
         st.cmdline = self
             .cmdline
             .then(|| st.ui.table.selected())

@@ -92,7 +92,7 @@ pub fn net_panel(st: &State, w: usize, h: usize) -> Vec<String> {
     );
     let mut lines = vec![
         join_fitting(&[rates, totals], "   ", w),
-        status_line(st, &name, w),
+        status_line(st, &i.name, w),
     ];
     if h >= 3 {
         let (rx, tx) = st.net_hist.get(&i.name).map_or((vec![], vec![]), |(r, t)| {
@@ -119,6 +119,29 @@ pub fn net_panel(st: &State, w: usize, h: usize) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::view::state::demo;
+
+    #[test]
+    fn a_name_with_control_bytes_still_finds_its_own_address() {
+        // `clean` drops the BEL, leaving "wlan0": the other interface's address must not show
+        let mut st = demo::state();
+        let other = st
+            .addrs
+            .iter()
+            .find(|a| a.iface == "wlan0")
+            .unwrap()
+            .clone();
+        st.ifaces[0].name = "wlan\x070".into();
+        st.addrs.retain(|a| a.iface != "wlan0");
+        st.addrs.push(crate::net::netlink::Addr {
+            iface: "wlan0".into(),
+            ..other.clone()
+        });
+        let shown = net_panel(&st, 80, 2).join("");
+        assert!(
+            shown.contains("no address") && !shown.contains(&other.ip.to_string()),
+            "{shown}"
+        );
+    }
 
     #[test]
     fn net_panel_hides_idle_ccmni_unless_all_ifaces() {

@@ -40,7 +40,8 @@ pub fn sysinfo() -> Option<SysInfo> {
     })
 }
 
-/// `(total bytes, bytes available to unprivileged users)`; `None` on any failure.
+/// Total, used and available-to-unprivileged bytes of the filesystem at `path`; `None` on any
+/// failure.
 pub fn statvfs(path: &str) -> Option<Disk> {
     let c = CString::new(path).ok()?;
     // SAFETY: zeroed statvfs is a valid out-parameter; `c` is a live NUL-terminated string.
