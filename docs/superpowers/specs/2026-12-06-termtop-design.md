@@ -67,7 +67,7 @@ Other facts: `termux-*` calls cost ~0.05-0.08 s CPU and ~0.9 s wall each, so the
 - Small-stack threads: *sensors* (battery, Wi-Fi, `termux-*` forks), *probes* (loopback services, `--ping`) and, only while `--gpu` is on and the GPU box is visible, a dedicated *gpu* thread. The GPU thread is separate so a 1-2 s `termux-*` fork (or an 8 s hung one) can never stall the 1 s GPU cadence. Results are published through `Mutex<Option<T>>` and woken by `Condvar` timeouts; the tick thread only reads cached values and cheap files.
 - `Command` helper: hard timeout (8 s), stdout bounded to 64 KiB, stderr to null.
 - One reused buffer per frame, one `write_all`.
-- All `unsafe` in `src/sys.rs` (termios, ioctl, `sysinfo`, `statvfs`, `kill`, `sigaction`, `localtime_r`, **netlink socket**) and `src/gpu/raw.rs` (**Mali ioctls, `mmap`, `munmap`, `poll`**, behind a mockable trait); every other module is `#![deny(unsafe_code)]`. `gpu/raw.rs` is the only GPU `unsafe`; the rest of `gpu/` (handshake, props, sampler) is safe code tested against a mock, so the risky surface is reviewable in one place.
+- All `unsafe` in `src/sys.rs` (termios, ioctl, `sysinfo`, `statvfs`, `kill`, `sigaction`, `localtime_r`) and `src/netlink_sys.rs` (**netlink socket**, split out to keep each unsafe file small) and `src/gpu/raw.rs` (**Mali ioctls, `mmap`, `munmap`, `poll`**, behind a mockable trait); every other module is `#![deny(unsafe_code)]`. `gpu/raw.rs` is the only GPU `unsafe`; the rest of `gpu/` (handshake, props, sampler) is safe code tested against a mock, so the risky surface is reviewable in one place.
 - Modules (exact file split and responsibilities in the implementation plan's File Structure): `main`, `cli`, `app`, `panic`, `out`, `snapshot`, `sys`, `gpu/`, `sample/` (cpu, mem, battery, proc), `net/` (netlink, rates, cmd, wifi, probes, sensors), `view/` (text, layout, panels, once), `graph`, `input`, `json`.
 
 ### 5.2 CPU panel (new method)
@@ -179,3 +179,9 @@ Exact bar/graph glyph choices and colors, key bindings beyond those listed, inte
 - **Transitions.** Idle to 100% burn: the first tick already reads the new load via the tie-break (unknown with carry-only). 100% burn to idle: 100, 98, 50, 25, 13, 7, 4 over the following seconds with EMA 0.5 (about 3 ticks to resolve). EMA 0.3 was slower (35% after 3 ticks) for a ~0.5 point accuracy gain, so 0.5 stays.
 - **Not adopted:** windowed averaging over N ticks (N=3-5) lowers noise by about 1 point but delays response by N seconds; `rel`-only readings (instantaneous) alias with duty cycles (MAE 15-40 on duty-cycled loads).
 - **Per-core data cost:** one read of `cpu_normalized_load` plus 2-3 small files per core per tick; no forks.
+
+**Netlink (Task 3).** `RTM_GETLINK` and `RTM_GETADDR` dumps are permitted for `u0_a1` on Android 12 / kernel 4.14 (no fallback to `ip` needed here). The link dump is 4 datagrams (about 43 KB, 34 interfaces), the address dump 3.
+- Counters from `IFLA_STATS64` equal `ip -s link` byte-for-byte on all 34 interfaces (snapshots taken before and after the `ip` call; `ip`'s values lay between them, and nothing moved in that second).
+- The 10 addresses (IPv4 and IPv6, including `tun0`'s `/32` point-to-point address) equal `ip -o addr`. On point-to-point links `IFA_LOCAL` is our address and `IFA_ADDRESS` the peer, so the parser prefers `IFA_LOCAL`.
+- Rates under load: a 60 MB pull over SSH (23.3 s, about 2.6 MB/s sustained) showed `tun0` tx at 2.4-3.2 MB/s while active, and 0 to a few KB/s when idle; the first sample is `None`.
+- Test fixtures (`tests/fixtures/rtm_getlink.bin`, `rtm_getaddr.bin`) are real captures, with every MAC and IP address rewritten to documentation values (`100.64.0.7`, `192.168.1.10`, `2001:db8::`, locally administered MACs).
