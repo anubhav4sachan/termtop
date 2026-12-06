@@ -86,6 +86,9 @@ fn valid_current(c: &i32) -> bool {
     *c != 0 && *c != i32::MIN && c.unsigned_abs() <= MAX_CURRENT_UA
 }
 
+/// Below this a fuel gauge is reading noise, and `charge / 1 µA` is a multi-century ETA.
+const MIN_ETA_UA: u32 = 1_000;
+
 /// Smooths the discharge/charge current between polls.
 #[derive(Default)]
 pub struct EtaState {
@@ -116,7 +119,10 @@ impl EtaState {
 
         let mut eta_s = None;
         if let Some(c) = (discharging || charging)
-            .then(|| average.or(instant))
+            .then(|| {
+                let usable = |c: Option<i32>| c.filter(|c| c.unsigned_abs() >= MIN_ETA_UA);
+                usable(average).or(usable(instant))
+            })
             .flatten()
         {
             let x = f64::from(c.unsigned_abs());
@@ -383,5 +389,19 @@ mod tests {
         assert_eq!((r.pct, r.temp_c, r.voltage_mv), (None, None, None));
         let r = raw(r#"{"percentage":-1,"voltage":0}"#);
         assert_eq!((r.pct, r.voltage_mv), (None, None));
+    }
+
+    #[test]
+    fn sub_milliamp_noise_gives_no_eta_but_still_shows_power() {
+        for ua in [1, -1, 999, -999] {
+            let b = eta(&json("DISCHARGING", 50, 3_000_000, ua, ua));
+            assert_eq!(b.eta_s, None, "{ua} uA");
+            assert!(b.watts.is_some(), "{ua} uA");
+        }
+        let b = eta(&json("DISCHARGING", 50, 3_000_000, -1000, -1000));
+        assert!(b.eta_s.is_some(), "1 mA is the floor");
+        // noisy average falls back to a usable instantaneous current
+        let b = eta(&json("DISCHARGING", 50, 3_000_000, -50_000, 3));
+        assert_eq!(b.eta_s, Some(60 * 3600));
     }
 }

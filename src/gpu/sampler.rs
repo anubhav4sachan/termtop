@@ -33,6 +33,10 @@ pub struct GpuHandle {
     info: GpuInfo,
 }
 
+/// Longest sleep between samples. The 32-bit `GPU_ACTIVE` counter wraps at about 4.3 s and
+/// `derive` rejects intervals over 4 s, so a slow UI `--interval` must not slow the GPU thread.
+const MAX_INTERVAL: Duration = Duration::from_secs(2);
+
 /// Starts the thread. It owns `gpu`, never touches the UI or sensors threads, and samples
 /// every `interval` while visible (the default). Errors disable sampling and are reported
 /// by [`GpuHandle::error`].
@@ -51,7 +55,7 @@ pub fn spawn_sampler(gpu: Gpu, interval: Duration) -> GpuHandle {
     let join = std::thread::Builder::new()
         .name("gpu".into())
         .stack_size(128 * 1024)
-        .spawn(move || run(gpu, &s, interval))
+        .spawn(move || run(gpu, &s, interval.min(MAX_INTERVAL)))
         .ok();
     GpuHandle { shared, join, info }
 }
@@ -199,6 +203,22 @@ mod tests {
         );
         assert!(next.is_some(), "samples keep coming");
         assert_eq!(h.info().name, "Mali-G57");
+        h.stop();
+    }
+
+    #[test]
+    fn long_ui_interval_is_clamped_so_utilisation_stays_valid() {
+        // `--interval 10s` must not push every GPU interval past derive()'s 4 s wrap guard.
+        let (g, _l) = gpu(Mock::new());
+        let h = spawn_sampler(g, Duration::from_secs(10));
+        let util = wait_for(
+            || h.latest().filter(|s| s.util_pct.is_some()),
+            Duration::from_millis(3500),
+        );
+        assert!(
+            util.is_some(),
+            "no valid utilisation within 3.5 s of a 10 s interval"
+        );
         h.stop();
     }
 

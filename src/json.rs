@@ -226,6 +226,7 @@ impl JsonOut {
     pub fn num(&mut self, v: f64) {
         if v.is_finite() {
             self.before_value();
+            let v = if v == 0.0 { 0.0 } else { v }; // -0.0 would print as "-0"
             let _ = write!(self.buf, "{v}");
         } else {
             self.null();
@@ -446,5 +447,16 @@ mod tests {
         let v = scan_flat(&j.finish());
         assert_eq!(get(&v, "name"), &JsonVal::Str("we\"ird\\\u{85}\n".into()));
         assert_eq!(get(&v, "n"), &JsonVal::Num(12.25));
+    }
+
+    #[test]
+    fn negative_zero_is_written_as_zero() {
+        let mut j = JsonOut::new();
+        j.arr_start();
+        j.num(-0.0);
+        j.num(0.0);
+        j.num(-1.5);
+        j.arr_end();
+        assert_eq!(j.finish(), "[0,0,-1.5]");
     }
 }
