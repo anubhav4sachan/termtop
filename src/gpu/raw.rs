@@ -259,10 +259,11 @@ mod tests {
     use std::os::fd::AsRawFd;
 
     fn temp_map_file(bytes: &[u8]) -> (std::fs::File, std::path::PathBuf) {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let p = std::env::temp_dir().join(format!(
             "termtop-gpu-raw-{}-{}",
             std::process::id(),
-            bytes.len()
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let mut f = std::fs::OpenOptions::new()
             .read(true)
@@ -273,6 +274,16 @@ mod tests {
             .unwrap();
         f.write_all(bytes).unwrap();
         (f, p)
+    }
+
+    #[test]
+    fn temp_map_files_never_share_a_path() {
+        // two tests mapping same-sized files in parallel must not truncate each other's file
+        let (_f1, p1) = temp_map_file(&[0u8; 8]);
+        let (_f2, p2) = temp_map_file(&[0u8; 8]);
+        assert_ne!(p1, p2);
+        std::fs::remove_file(p1).unwrap();
+        std::fs::remove_file(p2).unwrap();
     }
 
     #[test]

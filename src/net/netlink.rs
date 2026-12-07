@@ -104,20 +104,26 @@ struct Messages<'a> {
     buf: &'a [u8],
     off: usize,
     count: usize,
+    limit: usize,
 }
 
 fn messages(buf: &[u8]) -> Messages<'_> {
+    messages_up_to(buf, MAX_MESSAGES)
+}
+
+fn messages_up_to(buf: &[u8], limit: usize) -> Messages<'_> {
     Messages {
         buf: &buf[..buf.len().min(MAX_BYTES)],
         off: 0,
         count: 0,
+        limit,
     }
 }
 
 impl<'a> Iterator for Messages<'a> {
     type Item = (u16, &'a [u8]);
     fn next(&mut self) -> Option<Self::Item> {
-        if self.count >= MAX_MESSAGES {
+        if self.count >= self.limit {
             return None;
         }
         let len = u32_at(self.buf, self.off)? as usize;
@@ -135,7 +141,9 @@ impl<'a> Iterator for Messages<'a> {
 
 /// Classifies one datagram for the receive loop.
 pub fn scan_datagram(datagram: &[u8]) -> Scan {
-    for (ty, payload) in messages(datagram) {
+    // only looking for the end marker, so the parse cap does not apply (`MAX_BYTES` still does):
+    // a datagram of hundreds of small messages would otherwise hide its `NLMSG_DONE`
+    for (ty, payload) in messages_up_to(datagram, usize::MAX) {
         match ty {
             NLMSG_DONE => return Scan::Done,
             NLMSG_ERROR => {
@@ -486,6 +494,14 @@ mod tests {
         assert_eq!(a[16], 0, "ifa_family must be AF_UNSPEC");
         let flags = u16::from_ne_bytes(a[6..8].try_into().unwrap());
         assert_eq!(flags, 0x1 | 0x300, "NLM_F_REQUEST | NLM_F_DUMP");
+    }
+
+    #[test]
+    fn done_after_many_small_messages_in_one_datagram_is_still_found() {
+        // an address dump on a host with hundreds of addresses can put them all in one datagram
+        let mut d: Vec<u8> = (0..300).flat_map(|_| msg(20, &[0u8; 4])).collect();
+        d.extend(done());
+        assert_eq!(scan_datagram(&d), Scan::Done);
     }
 
     #[test]

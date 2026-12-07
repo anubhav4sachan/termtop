@@ -72,7 +72,12 @@ pub fn parse_stat(s: &str) -> Option<StatFields> {
     // Indices are stat(5) field number minus 3 (pid and comm come first).
     Some(StatFields {
         name: name.to_string(),
-        state: f[0].chars().next()?,
+        // a letter in practice; anything else is shown as `?` rather than reaching the screen
+        state: f[0]
+            .chars()
+            .next()
+            .filter(char::is_ascii_alphabetic)
+            .unwrap_or('?'),
         ppid: f[1].parse().ok()?,
         utime: f[11].parse().ok()?,
         stime: f[12].parse().ok()?,
@@ -444,6 +449,16 @@ mod tests {
         sc.proc(2, 10, None);
         s.reset(); // after a pause the list may be long out of date
         assert_eq!(s.sample(t + Duration::from_secs(1)).len(), 2);
+    }
+
+    #[test]
+    fn a_state_byte_that_is_not_a_letter_is_shown_as_a_question_mark() {
+        let line =
+            |st: &str| format!("7 (x) {st} 1 1 0 0 -1 0 0 0 0 0 1 1 0 0 20 0 1 0 5 1000 10 0\n");
+        for bad in ["\x1b", "\u{9b}", "\x7f", "3"] {
+            assert_eq!(parse_stat(&line(bad)).unwrap().state, '?', "{bad:?}");
+        }
+        assert_eq!(parse_stat(&line("Z")).unwrap().state, 'Z');
     }
 
     #[test]

@@ -313,7 +313,15 @@ fn json_strings_are_cleaned_and_ssh_sessions_counted() {
 }
 
 #[test]
-fn processes_are_listed_without_cmdline_and_sorted_by_cpu() {
+fn json_load_follows_load_floor_like_once_and_the_tui() {
+    let mut c = cfg();
+    c.load_floor = 1.0e9; // above any real load average: everything clamps to 0
+    let snap = take_snapshot_with(&c, &src(), &empty(), Duration::from_millis(30));
+    assert_eq!(snap.load, Some([0.0; 3]));
+}
+
+#[test]
+fn processes_are_listed_without_cmdline() {
     let snap = take_snapshot_with(&cfg(), &src(), &empty(), Duration::from_millis(60));
     assert_eq!(snap.procs.len(), 2);
     let j = to_json(&snap);
@@ -322,4 +330,29 @@ fn processes_are_listed_without_cmdline_and_sorted_by_cpu() {
         "{j}"
     );
     assert!(!j.contains("cmdline"));
+}
+
+#[test]
+fn processes_sort_by_cpu_then_pid_with_unknown_last() {
+    let p = |pid, cpu| Proc {
+        pid,
+        ppid: 1,
+        name: String::new(),
+        state: 'S',
+        cpu_pct: cpu,
+        rss_kb: 0,
+        threads: 1,
+        start_ticks: 0,
+        io_read_bps: None,
+        io_write_bps: None,
+    };
+    let mut v = [
+        p(9, None),
+        p(5, Some(1.0)),
+        p(7, Some(50.0)),
+        p(3, Some(1.0)),
+    ];
+    v.sort_by(by_cpu_then_pid);
+    let pids: Vec<u32> = v.iter().map(|p| p.pid).collect();
+    assert_eq!(pids, [7, 3, 5, 9]);
 }

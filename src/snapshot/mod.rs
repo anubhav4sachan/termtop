@@ -239,12 +239,7 @@ pub fn take_snapshot_with(cfg: &Config, src: &Sources, deps: &Deps, window: Dura
         })
         .collect();
     let mut procs1 = procs1;
-    procs1.sort_by(|a, b| {
-        b.cpu_pct
-            .partial_cmp(&a.cpu_pct)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.pid.cmp(&b.pid))
-    });
+    procs1.sort_by(by_cpu_then_pid);
     let ssh_sessions = procs1
         .iter()
         .filter(|p| p.name.starts_with("sshd-session"))
@@ -254,7 +249,7 @@ pub fn take_snapshot_with(cfg: &Config, src: &Sources, deps: &Deps, window: Dura
         time_unix: unix_now(),
         host: host_name(cfg),
         uptime_s: si.map(|s| s.uptime_s),
-        load: si.map(|s| s.load),
+        load: si.map(|s| s.load.map(|l| (l - cfg.load_floor).max(0.0))),
         cpu: cpu1,
         mem: read_meminfo(&src.meminfo).unwrap_or_default(),
         disk: disk_usage(&cfg.disk),
@@ -270,6 +265,14 @@ pub fn take_snapshot_with(cfg: &Config, src: &Sources, deps: &Deps, window: Dura
         gpu,
         procs: procs1,
     }
+}
+
+/// Busiest first; unknown CPU% after known; ties by PID so the output is stable.
+fn by_cpu_then_pid(a: &Proc, b: &Proc) -> std::cmp::Ordering {
+    b.cpu_pct
+        .partial_cmp(&a.cpu_pct)
+        .unwrap_or(std::cmp::Ordering::Equal)
+        .then(a.pid.cmp(&b.pid))
 }
 
 /// The GPU's marketing name, when we know it.

@@ -96,13 +96,23 @@ fn run(mut gpu: Gpu, s: &Shared, interval: Duration) {
             }
             *lock(&s.latest) = None;
         }
-        let c = lock(&s.ctl);
-        if c.stop {
+        if wait_for_change(s, interval, visible) {
             break;
         }
-        let _ = s.wake.wait_timeout(c, interval);
     }
     gpu.stop_counters();
+}
+
+/// Sleeps up to `interval`, or less if `stop` or `visible` changes from `was_visible` (a change
+/// made while a sample was in flight must not be slept through). `true` means stop.
+fn wait_for_change(s: &Shared, interval: Duration, was_visible: bool) -> bool {
+    let (c, _) = s
+        .wake
+        .wait_timeout_while(lock(&s.ctl), interval, |c| {
+            !c.stop && c.visible == was_visible
+        })
+        .unwrap_or_else(|e| e.into_inner());
+    c.stop
 }
 
 impl GpuHandle {
@@ -274,6 +284,29 @@ mod tests {
             .count();
         assert_eq!(setups, 2);
         h.stop();
+    }
+
+    #[test]
+    fn a_hide_that_landed_during_a_sample_is_not_slept_through() {
+        let shared = Shared {
+            ctl: Mutex::new(Ctl {
+                visible: false, // hidden after the loop read `visible = true`
+                stop: false,
+            }),
+            wake: Condvar::new(),
+            latest: Mutex::new(None),
+            error: Mutex::new(None),
+        };
+        let t = Instant::now();
+        assert!(!wait_for_change(&shared, Duration::from_secs(5), true));
+        assert!(
+            t.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            t.elapsed()
+        );
+        let t = Instant::now(); // nothing changed: it does wait out the interval
+        assert!(!wait_for_change(&shared, Duration::from_millis(60), false));
+        assert!(t.elapsed() >= Duration::from_millis(50));
     }
 
     #[test]

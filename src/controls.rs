@@ -193,7 +193,12 @@ mod tests {
 
     /// A scratch /proc where only termtop (pid 100, parent 1) exists.
     fn root() -> PathBuf {
-        let d = std::env::temp_dir().join(format!("termtop-ctl-{}", std::process::id()));
+        // one directory per test thread: the tests run in parallel and rewrite these files
+        let d = std::env::temp_dir().join(format!(
+            "termtop-ctl-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
         fs::create_dir_all(d.join("100")).unwrap();
         fs::write(
             d.join("100/stat"),
@@ -201,6 +206,12 @@ mod tests {
         )
         .unwrap();
         d
+    }
+
+    #[test]
+    fn each_scratch_root_is_its_own_directory() {
+        let other = std::thread::spawn(root).join().unwrap();
+        assert_ne!(root(), other);
     }
 
     fn feed(ui: &mut Ui, procs: &[Proc], keys: &[Key]) -> Vec<&'static str> {
