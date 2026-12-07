@@ -191,8 +191,23 @@ mod tests {
         }
     }
 
-    /// A scratch /proc where only termtop (pid 100, parent 1) exists.
-    fn root() -> PathBuf {
+    /// A scratch /proc where only termtop (pid 100, parent 1) exists, removed when dropped.
+    struct Root(PathBuf);
+
+    impl std::ops::Deref for Root {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Root {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn root() -> Root {
         // one directory per test thread: the tests run in parallel and rewrite these files
         let d = std::env::temp_dir().join(format!(
             "termtop-ctl-{}-{:?}",
@@ -205,13 +220,19 @@ mod tests {
             "100 (termtop) S 1 1 0 0 -1 0 0 0 0 0 1 1 0 0 20 0 1 0 5 1000 10 0\n",
         )
         .unwrap();
-        d
+        Root(d)
     }
 
     #[test]
-    fn each_scratch_root_is_its_own_directory() {
-        let other = std::thread::spawn(root).join().unwrap();
-        assert_ne!(root(), other);
+    fn each_scratch_root_is_its_own_directory_and_is_removed_after_use() {
+        let other = std::thread::spawn(|| root().to_path_buf()).join().unwrap();
+        let mine = root();
+        assert_ne!(*mine, *other);
+        assert!(!other.exists(), "the other thread's directory is gone");
+        let path = mine.to_path_buf();
+        assert!(path.exists());
+        drop(mine);
+        assert!(!path.exists(), "dropping the root removes it");
     }
 
     fn feed(ui: &mut Ui, procs: &[Proc], keys: &[Key]) -> Vec<&'static str> {
