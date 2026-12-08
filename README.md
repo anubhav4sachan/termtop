@@ -86,7 +86,8 @@ termtop [options]
   --no-cmdline         never read process command lines
   --no-gpu             do not read the live Mali GPU counters (they are on by default)
   --all-ifaces         also list interfaces that never carried traffic
-  --name NAME          host name shown in the header and --once
+  --name NAME          name shown in the header and --once (default: the host name, or the device
+                       model when Android only reports `localhost`)
   --disk PATH          filesystem for the storage line (default /data, falls back to /)
   --load-floor N       subtract N from the load averages (default: 15 on MediaTek, else 0)
   --once               print a 5-line summary and exit

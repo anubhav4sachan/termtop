@@ -95,9 +95,51 @@ pub fn resolve_utc_offset(
     date_z().and_then(|s| parse_utc_offset(&s)).unwrap_or(0)
 }
 
+/// The name for the header: `--name`, else the host name, else (when that is only the
+/// `localhost` Android reports) the device model from `model` (`getprop ro.product.model`).
+/// `model` is only called when it is needed; blank output counts as none.
+pub fn resolve_host(
+    name: Option<&str>,
+    hostname: String,
+    model: impl FnOnce() -> Option<String>,
+) -> String {
+    if let Some(n) = name {
+        return n.to_string();
+    }
+    if !hostname.is_empty() && hostname != "localhost" {
+        return hostname;
+    }
+    model()
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| "localhost".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_prefers_name_then_a_real_hostname_then_the_device_model() {
+        let never = || -> Option<String> { panic!("must not fork") };
+        let model = || Some("  motorola edge 20 fusion\n".to_string());
+        assert_eq!(resolve_host(Some("nas"), "x".into(), never), "nas");
+        assert_eq!(resolve_host(None, "myphone".into(), never), "myphone");
+        assert_eq!(
+            resolve_host(None, "localhost".into(), model),
+            "motorola edge 20 fusion"
+        );
+        assert_eq!(
+            resolve_host(None, String::new(), model),
+            "motorola edge 20 fusion"
+        );
+        assert_eq!(resolve_host(Some("nas"), "localhost".into(), never), "nas");
+        assert_eq!(resolve_host(None, "localhost".into(), || None), "localhost");
+        assert_eq!(
+            resolve_host(None, "localhost".into(), || Some(" \n".into())),
+            "localhost"
+        );
+    }
 
     #[test]
     fn bytes_units_and_rounding() {

@@ -77,7 +77,7 @@ impl Collector {
         let mut st = State::new();
         st.color = std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
         st.debug_header = cfg.selftest_status;
-        st.host = cfg.name.clone().unwrap_or_else(sys::hostname);
+        st.host = crate::snapshot::host_name(cfg);
         st.utc_offset_s = utc_offset();
         st.load_floor = crate::sample::cpu::load_floor(cfg.load_floor, &src.cpu_root);
         st.disk_path = cfg.disk.clone();

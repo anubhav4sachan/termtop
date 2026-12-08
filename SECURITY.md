@@ -12,7 +12,8 @@ Only the latest release is supported.
 - Runs as the invoking user. No root, no Shizuku, no `su`, no privilege change.
 - Writes no files, opens no listening sockets, has no config file, no telemetry and no update check.
 - Runs only fixed commands without a shell (`termux-battery-status`, `termux-wifi-connectioninfo`, `ip`,
-  and `date` once at start-up when the time zone cannot be read directly).
+  `date` once at start-up when the time zone cannot be read directly, and `getprop ro.product.model` once
+  when the host name is only `localhost`).
   Their output is capped at 64 KiB and a command is killed after its timeout (5 s for the sensors).
 - Probes loopback services, plus one IP literal if you pass `--ping`.
 - Reads only files you can already read. Every read is bounded.

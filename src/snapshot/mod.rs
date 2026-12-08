@@ -11,6 +11,7 @@ pub use json::to_json;
 
 use crate::cli::Config;
 use crate::gpu::{GpuInfo, GpuSample};
+use crate::net::cmd::run_cmd;
 use crate::net::netlink::{Addr, LinkStats};
 use crate::net::probes::{ProbeResult, Svc};
 use crate::net::rates::RateTracker;
@@ -21,6 +22,7 @@ use crate::sample::mem::{disk_usage, read_meminfo, MemInfo};
 use crate::sample::proc::{Proc, ProcSampler};
 use crate::sys;
 use crate::sys::Disk;
+use crate::view::fmt::resolve_host;
 use crate::view::once::OnceData;
 use std::path::PathBuf;
 use std::thread::{Builder, Scope, ScopedJoinHandle};
@@ -122,8 +124,13 @@ fn unix_now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-fn host_name(cfg: &Config) -> String {
-    cfg.name.clone().unwrap_or_else(sys::hostname)
+/// The header/JSON name: `--name`, else the host name, else the device model when Android's
+/// host name is just `localhost` (one `getprop` fork, only then).
+pub(crate) fn host_name(cfg: &Config) -> String {
+    resolve_host(cfg.name.as_deref(), sys::hostname(), || {
+        run_cmd(&["getprop", "ro.product.model"], Duration::from_secs(2))
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+    })
 }
 
 fn count_cpus(root: &std::path::Path) -> usize {
