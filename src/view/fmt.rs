@@ -43,6 +43,17 @@ pub fn uptime_short(s: u64) -> String {
     }
 }
 
+/// A battery time as `45m` or `9h20m`; past two days it is `>48h` (the estimate is noise).
+pub fn eta(s: u64) -> String {
+    if s > 48 * 3600 {
+        return ">48h".into();
+    }
+    match (s / 3600, s % 3600 / 60) {
+        (0, m) => format!("{m}m"),
+        (h, m) => format!("{h}h{m:02}m"),
+    }
+}
+
 /// The bash script's wording: `23 hrs 45 mins`, `1 day 3 hrs 5 mins`, `1 min`.
 pub fn uptime_long(s: u64) -> String {
     let (d, h, m) = (s / 86_400, s % 86_400 / 3600, s % 3600 / 60);
@@ -118,6 +129,22 @@ pub fn resolve_host(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eta_is_hours_and_minutes_capped_at_two_days() {
+        for (s, want) in [
+            (0, "0m"),
+            (59, "0m"),
+            (45 * 60, "45m"),
+            (3600, "1h00m"),
+            (9 * 3600 + 20 * 60 + 59, "9h20m"),
+            (48 * 3600, "48h00m"),
+            (48 * 3600 + 60, ">48h"),
+            (u64::MAX, ">48h"),
+        ] {
+            assert_eq!(eta(s), want, "{s}");
+        }
+    }
 
     #[test]
     fn host_prefers_name_then_a_real_hostname_then_the_device_model() {

@@ -10,7 +10,7 @@ termtop finds the channels an untrusted app *can* still reach and builds the pan
 Where Android gives no data it prints `n/a`; it never invents a number.
 
 ```
-┌ termtop ── myphone ── 14:02 ── up 18h ── ts:up ── wifi -52dBm ── bat 87% 0.2W ┐
+┌ termtop ── myphone ── 14:02 ── up 18h ── ts:up ── wifi -52dBm ── bat 87% ▼ 0.2W ┐
 ├ CPU ~ 12% ──────────────────────────┬ GPU Mali-G57 ───────────────────────────┤
 ├ MEM ────────────────────────────────┬ NET wlan0 ──────────────────────────────┤
 ├ PROC (own UID only) ────────────────────────────────────────────────────────────┤
@@ -49,7 +49,7 @@ termtop --once --name myphone
 | Storage | `/proc/diskstats` | `statvfs` | Used space matches `df`; no system disk I/O |
 | Processes | other users' | own-UID `/proc/<pid>` | Only your own (about 11 on a phone) |
 | GPU | every sysfs node | Mali kbase ioctls on `/dev/mali0` | On by default, `--no-gpu` turns it off; see below |
-| Battery | `power_supply` sysfs | `termux-battery-status` | Needs the Termux:API app |
+| Battery | `power_supply` sysfs | `termux-battery-status` | Needs the Termux:API app. Header arrow: ▼ draining, ▲ charging, ‖ not charging, ● full; `(▲)` in brackets means a cable is in |
 | Wi-Fi | nothing | `termux-wifi-connectioninfo` | RSSI, speed, band; SSID is not shown (issue #1) |
 | Temperatures | thermal zones | battery only | CPU, GPU and SoC temperature are `n/a` |
 | Names | no `resolv.conf` | IP literals | `--ping` takes an IP, not a host name |

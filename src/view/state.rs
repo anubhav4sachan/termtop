@@ -238,6 +238,7 @@ pub mod demo {
             watts: Some(0.22),
             eta_s: Some(7200),
             charging: false,
+            plugged: Some(false),
         });
         s.wifi = Some(Wifi {
             rssi_dbm: Some(-52),

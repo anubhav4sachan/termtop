@@ -19,6 +19,8 @@ pub struct RawBattery {
     pub current_ua: Option<i32>,
     pub current_avg_ua: Option<i32>,
     pub charge_counter_uah: Option<i64>,
+    /// Is a cable in? `Some(false)` for `UNPLUGGED`, `Some(true)` for `PLUGGED_*`.
+    pub plugged: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -33,6 +35,8 @@ pub struct Battery {
     /// Seconds to empty (discharging) or to full (charging); never capped here.
     pub eta_s: Option<u64>,
     pub charging: bool,
+    /// Is a cable in? `status` can still say `DISCHARGING` on a weak charger.
+    pub plugged: Option<bool>,
 }
 
 fn within<T: TryFrom<i64>>(v: f64, lo: f64, hi: f64) -> Option<T> {
@@ -57,6 +61,14 @@ pub fn parse_battery(s: &str) -> Option<RawBattery> {
         }
         _ => None,
     });
+    let plugged = pairs.iter().find_map(|(k, v)| match v {
+        JsonVal::Str(s) if k == "plugged" => match s.as_str() {
+            "UNPLUGGED" => Some(false),
+            s if s.starts_with("PLUGGED_") => Some(true),
+            _ => None,
+        },
+        _ => None,
+    });
     const KNOWN: [&str; 7] = [
         "percentage",
         "status",
@@ -78,6 +90,7 @@ pub fn parse_battery(s: &str) -> Option<RawBattery> {
         current_avg_ua: num("current_average")
             .and_then(|v| within(v, i32::MIN as f64, i32::MAX as f64)),
         charge_counter_uah: num("charge_counter").and_then(|v| within(v, -1e12, 1e12)),
+        plugged,
     })
 }
 
@@ -152,6 +165,7 @@ impl EtaState {
             watts,
             eta_s,
             charging,
+            plugged: raw.plugged,
         }
     }
 }
@@ -199,6 +213,32 @@ mod tests {
         assert!((w - 0.223).abs() < 0.001, "{w}");
         assert_eq!(b.current_ua, Some(-54300));
         assert_eq!(b.voltage_mv, Some(4108));
+    }
+
+    #[test]
+    fn plugged_is_read_from_the_cable_field_and_reaches_the_battery() {
+        let with = |p: &str| {
+            let j = format!(r#"{{"status":"DISCHARGING","percentage":50,"plugged":"{p}"}}"#);
+            (
+                raw(&j).plugged,
+                EtaState::default().update(&raw(&j)).plugged,
+            )
+        };
+        assert_eq!(with("UNPLUGGED"), (Some(false), Some(false)));
+        for p in ["PLUGGED_AC", "PLUGGED_USB", "PLUGGED_WIRELESS"] {
+            assert_eq!(with(p), (Some(true), Some(true)), "{p}");
+        }
+        assert_eq!(
+            with("WHATEVER"),
+            (None, None),
+            "unknown wording is no information"
+        );
+        assert_eq!(raw(r#"{"percentage":50}"#).plugged, None, "absent");
+        assert_eq!(
+            raw(REAL).plugged,
+            Some(false),
+            "the real phone fixture is unplugged"
+        );
     }
 
     #[test]

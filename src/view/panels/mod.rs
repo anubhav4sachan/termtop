@@ -86,17 +86,55 @@ fn join_fitting(parts: &[String], sep: &str, w: usize) -> String {
     out
 }
 
+/// `bat 71% ▼`: the arrow is the direction (▼ draining, ▲ charging, ‖ held, ● full) and
+/// brackets around it mean a cable is in, e.g. `(▲)`. Its colour is the urgency.
 fn battery_text(st: &State) -> Option<String> {
     let b = st.battery.as_ref()?;
     let pct = b.pct?;
     let mut s = format!("bat {pct}%");
-    if b.charging {
-        s += " chg";
-    }
-    if let Some(w) = b.watts {
-        s += &format!(" {w:.1}W");
-    }
+    let status = b.status.to_ascii_uppercase();
+    let (mark, color) = match status.as_str() {
+        "DISCHARGING" => (
+            "▼",
+            if pct < 15 {
+                "31"
+            } else if pct < 30 {
+                "33"
+            } else {
+                ""
+            },
+        ),
+        "CHARGING" => ("▲", "32"),
+        "NOT_CHARGING" => ("‖", ""),
+        "FULL" => ("●", "32"),
+        _ => return Some(s),
+    };
+    let mark = if b.plugged == Some(true) {
+        format!("({mark})")
+    } else {
+        mark.to_string()
+    };
+    s.push(' ');
+    // the header line is bold: reset, then bold again so the rest of it stays bold
+    s += &if st.color && !color.is_empty() {
+        format!("\x1b[1;{color}m{mark}\x1b[0;1m")
+    } else {
+        mark
+    };
     Some(s)
+}
+
+/// Watts and time to empty/full, each its own piece so the header can drop them separately.
+fn battery_extras(st: &State) -> (Option<String>, Option<String>) {
+    let Some(b) = st.battery.as_ref().filter(|b| b.pct.is_some()) else {
+        return (None, None);
+    };
+    let watts = b.watts.map(|w| format!("{w:.1}W"));
+    // while charging the end is a taper, so the time is only approximate
+    let time = b
+        .eta_s
+        .map(|s| format!("{}{}", fmt::eta(s), if b.charging { "~" } else { "" }));
+    (watts, time)
 }
 
 /// The top line: host, clock, uptime, Tailscale, Wi-Fi, battery. When it does not fit, the
@@ -132,6 +170,9 @@ pub fn header(st: &State, w: usize, h: usize) -> Vec<String> {
     }
     if let Some(b) = battery_text(st) {
         parts.push((1, b));
+        let (watts, time) = battery_extras(st);
+        parts.extend(watts.map(|w| (5, w)));
+        parts.extend(time.map(|t| (6, t)));
     }
     if st.ui.paused {
         parts.push((0, "PAUSED".into()));
@@ -337,6 +378,109 @@ mod tests {
     use super::*;
     use crate::view::state::demo;
 
+    fn bat(status: &str, plugged: Option<bool>, pct: u8) -> State {
+        let mut st = demo::state();
+        st.color = false;
+        let b = st.battery.as_mut().unwrap();
+        b.status = status.into();
+        b.plugged = plugged;
+        b.pct = Some(pct);
+        b.charging = status == "CHARGING";
+        st
+    }
+
+    #[test]
+    fn the_battery_mark_shows_direction_and_brackets_mean_a_cable_is_in() {
+        for (status, plugged, want) in [
+            ("DISCHARGING", Some(false), "bat 50% ▼"),
+            ("DISCHARGING", Some(true), "bat 50% (▼)"), // weak charger: plugged, still falling
+            ("DISCHARGING", None, "bat 50% ▼"),
+            ("CHARGING", Some(true), "bat 50% (▲)"),
+            ("CHARGING", None, "bat 50% ▲"),
+            ("NOT_CHARGING", Some(true), "bat 50% (‖)"),
+            ("FULL", Some(true), "bat 50% (●)"),
+            ("UNKNOWN", Some(false), "bat 50%"),
+            ("UNKNOWN", Some(true), "bat 50%"),
+        ] {
+            let st = bat(status, plugged, 50);
+            let l = header(&st, 120, 1);
+            assert!(
+                l[0].contains(want),
+                "{status} {plugged:?}: {want} in {:?}",
+                l[0]
+            );
+            if want == "bat 50%" {
+                assert!(
+                    !l[0].contains("bat 50% ") || !l[0].contains(['▼', '▲', '‖', '●']),
+                    "{l:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_header_shows_watts_and_time_and_marks_charging_time_approximate() {
+        let l = header(&bat("DISCHARGING", Some(false), 87), 120, 1);
+        assert!(l[0].contains("0.2W") && l[0].contains("2h00m"), "{l:?}");
+        assert!(!l[0].contains("2h00m~"), "{l:?}");
+        let l = header(&bat("CHARGING", Some(true), 50), 120, 1);
+        assert!(l[0].contains("2h00m~"), "{l:?}");
+        let mut st = bat("DISCHARGING", Some(false), 87);
+        st.battery.as_mut().unwrap().eta_s = None;
+        let l = header(&st, 120, 1);
+        assert!(l[0].contains("0.2W") && !l[0].contains("2h00m"), "{l:?}");
+    }
+
+    #[test]
+    fn narrow_headers_drop_the_time_then_the_watts_before_the_arrow() {
+        let st = bat("DISCHARGING", Some(false), 87);
+        let full = visible_width(header(&st, 200, 1)[0].trim_end());
+        let mut seen = vec![];
+        for w in (20..=full).rev() {
+            let l = &header(&st, w, 1)[0];
+            assert!(visible_width(l) <= w, "{w}: {l:?}");
+            seen.push((
+                l.contains("2h00m"),
+                l.contains("0.2W"),
+                l.contains("bat 87% ▼"),
+            ));
+        }
+        // once something is gone it never comes back as the room shrinks, in this order
+        let first = |f: fn(&(bool, bool, bool)) -> bool| seen.iter().position(|s| !f(s));
+        let (t, w, a) = (first(|s| s.0), first(|s| s.1), first(|s| s.2));
+        assert!(t.is_some() && w.is_some(), "{seen:?}");
+        assert!(t < w, "time goes before watts: {seen:?}");
+        assert!(a.is_none() || w < a, "watts go before the arrow: {seen:?}");
+    }
+
+    #[test]
+    fn the_arrow_is_coloured_by_how_urgent_it_is_and_keeps_the_line_bold() {
+        let col = |status, plugged, pct| {
+            let mut st = bat(status, plugged, pct);
+            st.color = true;
+            header(&st, 120, 1).remove(0)
+        };
+        assert!(
+            col("DISCHARGING", Some(false), 10).contains("\x1b[1;31m▼"),
+            "red under 15"
+        );
+        assert!(
+            col("DISCHARGING", Some(false), 20).contains("\x1b[1;33m▼"),
+            "yellow under 30"
+        );
+        assert!(
+            col("CHARGING", Some(true), 20).contains("\x1b[1;32m(▲)"),
+            "green charging"
+        );
+        let plain = col("DISCHARGING", Some(false), 80);
+        assert!(
+            plain.contains("▼") && !plain.contains("\x1b[1;3"),
+            "{plain:?}"
+        );
+        let l = col("DISCHARGING", Some(false), 10);
+        assert!(l.contains("▼\x1b[0;1m"), "re-bold after the colour: {l:?}");
+    }
+
     #[test]
     fn header_shows_host_uptime_tailscale_battery() {
         let l = header(&demo::state(), 100, 1);
@@ -348,7 +492,8 @@ mod tests {
             "up 18h",
             "ts:up",
             "wifi -52dBm",
-            "bat 87% 0.2W",
+            "bat 87% ▼",
+            "0.2W",
         ] {
             assert!(l[0].contains(want), "{want} in {:?}", l[0]);
         }

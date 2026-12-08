@@ -99,6 +99,7 @@ mod tests {
             watts: Some(0.22),
             eta_s: Some(3600),
             charging: false,
+            plugged: Some(false),
         }
     }
 

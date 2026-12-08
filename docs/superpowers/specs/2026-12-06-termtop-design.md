@@ -96,7 +96,7 @@ Design:
 
 ### 5.5 Memory, storage, battery
 - Memory/swap/zram from `/proc/meminfo` (saturating arithmetic). Storage via `statvfs` on `--disk` (default `/data`, fall back to `/`). System disk I/O is shown as "n/a"; per-process read/write bytes come from own-UID `/proc/<pid>/io`.
-- Battery: rev 3 rules unchanged (units, sentinels, `i32::MIN`, EMA reset, ETA bounds, `status` decides direction). Poll every 30 s by default (`--sensor-interval`, minimum 5 s) on the sensors thread.
+- Battery: rev 3 rules unchanged (units, sentinels, `i32::MIN`, EMA reset, ETA bounds, `status` decides direction). The header shows the direction as an arrow after the percent (▼ draining, ▲ charging, ‖ not charging, ● full; coloured red/yellow under 15/30% when draining, green when charging), in brackets such as `(▲)` when `plugged` says a cable is in (a weak charger can leave `status` at DISCHARGING), then watts and the time to empty/full (`~` while charging); time then watts are the first battery pieces dropped when the header is narrow. Poll every 30 s by default (`--sensor-interval`, minimum 5 s) on the sensors thread.
 
 ### 5.6 Processes
 - Own-UID only (~11 on motonas), stated in the panel footer. The I/O column is `read_bytes`/`write_bytes` from `/proc/<pid>/io` (storage I/O, not `rchar`/`wchar`); verified readable for all 11 own processes on motonas; an `EACCES` shows `n/a`, never `0 B/s`. Columns: PID, name, state, CPU%, mem, RSS, threads, I/O rate. Sorting `c` (CPU), `m` (memory), `p` (PID), `i` (I/O), filter `/`, tree `t`, pause `space`, `k`/`K` safe kill. Rev 3 rules for PID-tracking cursor, pause semantics, tree roots and cmdline detail stand.
