@@ -154,26 +154,24 @@ impl Drop for GpuHandle {
     }
 }
 
-/// Own-UID processes holding the GPU node open, from `<root>/<pid>/fd/*` links only
-/// (`maps` can be huge and is never read). Sorted.
-pub fn gpu_pids(root: &Path) -> Vec<u32> {
-    let Ok(rd) = std::fs::read_dir(root) else {
-        return Vec::new();
-    };
-    let mut pids: Vec<u32> = rd
-        .flatten()
+/// Which of `pids` (the process list we already have: own-UID only) hold the GPU node open, from
+/// `<root>/<pid>/fd/*` links only (`maps` can be huge and is never read). Listing `/proc` itself
+/// would make the kernel walk every process on the system, 6 ms on a sleeping core. Sorted.
+pub fn gpu_pids(root: &Path, pids: impl IntoIterator<Item = u32>) -> Vec<u32> {
+    let mut found: Vec<u32> = pids
+        .into_iter()
         .take(MAX_PIDS_SCANNED)
-        .filter_map(|e| {
-            let pid: u32 = e.file_name().to_str()?.parse().ok()?;
-            let fds = std::fs::read_dir(e.path().join("fd")).ok()?;
+        .filter(|pid| {
+            let Ok(fds) = std::fs::read_dir(root.join(pid.to_string()).join("fd")) else {
+                return false;
+            };
             fds.flatten()
                 .take(MAX_FDS_PER_PID)
                 .any(|f| std::fs::read_link(f.path()).is_ok_and(|t| t == Path::new(MALI_NODE)))
-                .then_some(pid)
         })
         .collect();
-    pids.sort_unstable();
-    pids
+    found.sort_unstable();
+    found
 }
 
 #[cfg(test)]
@@ -349,8 +347,14 @@ mod tests {
         std::fs::create_dir_all(root.join("4244")).unwrap();
         std::fs::write(root.join("4244/maps"), "7f00 r--p /dev/mali0\n").unwrap();
         std::fs::create_dir_all(root.join("self")).unwrap(); // not a pid
-        assert_eq!(gpu_pids(&root), vec![77, 4242]);
-        assert!(gpu_pids(&root.join("missing")).is_empty());
+        let ours = [4242, 4243, 77, 4244, 9999]; // 9999 has no directory at all
+        assert_eq!(gpu_pids(&root, ours), vec![77, 4242]);
+        assert_eq!(
+            gpu_pids(&root, [4243, 4244]),
+            Vec::<u32>::new(),
+            "only the pids asked about are looked at"
+        );
+        assert!(gpu_pids(&root.join("missing"), ours).is_empty());
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

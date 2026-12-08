@@ -73,6 +73,9 @@ pub struct GpuSample {
     pub ts_ns: u64,
     pub util_pct: Option<f32>,
     pub eff_mhz: Option<f32>,
+    /// The highest effective clock seen (a calibrated seed until then): what `util_pct` is
+    /// measured against, since the real maximum clock is not readable.
+    pub peak_mhz: f32,
     /// The raw counter dump: 64-word blocks (job manager, tiler, L2, then shader cores).
     pub raw_blocks: Vec<[u32; 64]>,
 }
@@ -312,6 +315,7 @@ impl Gpu {
             ts_ns,
             util_pct,
             eff_mhz,
+            peak_mhz: self.peak_mhz,
             raw_blocks,
         })
     }

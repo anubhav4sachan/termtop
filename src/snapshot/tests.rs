@@ -265,7 +265,11 @@ fn json_includes_cpu_method_gpu_and_ifaces() {
             ddk: "K:r32p1-00bet4(GPL)".into(),
         })
     });
-    let snap = take_snapshot_with(&cfg(), &src(), &deps, Duration::from_millis(100));
+    let off = Config {
+        gpu: false,
+        ..cfg()
+    };
+    let snap = take_snapshot_with(&off, &src(), &deps, Duration::from_millis(100));
     let j = to_json(&snap);
     assert!(j.contains("\"cpu\":{\"method\":\"cpuidle\""), "{j}");
     assert!(
@@ -283,7 +287,7 @@ fn json_includes_cpu_method_gpu_and_ifaces() {
 }
 
 #[test]
-fn live_gpu_is_requested_only_with_the_flag() {
+fn live_gpu_is_requested_unless_no_gpu() {
     let live = Arc::new(AtomicUsize::new(9));
     let l2 = live.clone();
     let mut deps = empty();
@@ -292,10 +296,13 @@ fn live_gpu_is_requested_only_with_the_flag() {
         GpuSnap::Absent
     });
     take_snapshot_with(&cfg(), &src(), &deps, Duration::from_millis(30));
-    assert_eq!(live.load(SeqCst), 0);
-    let c = Config { gpu: true, ..cfg() };
+    assert_eq!(live.load(SeqCst), 1, "on by default");
+    let c = Config {
+        gpu: false,
+        ..cfg()
+    };
     take_snapshot_with(&c, &src(), &deps, Duration::from_millis(30));
-    assert_eq!(live.load(SeqCst), 1);
+    assert_eq!(live.load(SeqCst), 0);
 }
 
 #[test]
@@ -315,7 +322,7 @@ fn json_strings_are_cleaned_and_ssh_sessions_counted() {
 #[test]
 fn json_load_follows_load_floor_like_once_and_the_tui() {
     let mut c = cfg();
-    c.load_floor = 1.0e9; // above any real load average: everything clamps to 0
+    c.load_floor = Some(1.0e9); // above any real load average: everything clamps to 0
     let snap = take_snapshot_with(&c, &src(), &empty(), Duration::from_millis(30));
     assert_eq!(snap.load, Some([0.0; 3]));
 }

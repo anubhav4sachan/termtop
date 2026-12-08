@@ -57,6 +57,22 @@ pub struct State {
     pub rows: u16,
 }
 
+/// Where an interface sorts in the net box's cycle (lower first); equal ranks keep their order.
+fn iface_rank(name: &str) -> u8 {
+    const GROUPS: [&[&str]; 3] = [
+        &["wlan", "swlan", "eth"],
+        &["tun", "tailscale", "wg"],
+        &["rmnet", "ccmni"],
+    ];
+    if name == "lo" {
+        return 9;
+    }
+    GROUPS
+        .iter()
+        .position(|g| g.iter().any(|p| name.starts_with(p)))
+        .map_or(3, |i| i as u8)
+}
+
 impl State {
     pub fn new() -> State {
         State {
@@ -98,12 +114,24 @@ impl State {
     }
 
     /// Interfaces worth listing: all of them with `--all-ifaces`, otherwise those that have
-    /// ever carried a byte (the idle `ccmni*` and `dummy0` stay hidden).
+    /// ever carried a byte (the idle `ccmni*` and `dummy0` stay hidden), loopback last.
     pub fn visible_ifaces(&self) -> Vec<&IfaceSnap> {
-        self.ifaces
+        let mut v: Vec<&IfaceSnap> = self
+            .ifaces
             .iter()
             .filter(|i| self.all_ifaces || i.rx_bytes.saturating_add(i.tx_bytes) > 0)
-            .collect()
+            .collect();
+        // the box opens on the first: Wi-Fi, then VPN, then cellular, then the rest; loopback last
+        v.sort_by_key(|i| iface_rank(&i.name));
+        v
+    }
+
+    /// The 1-minute load as a percent of the cores' capacity, above `load_floor`; `None`
+    /// without a reading. It is clamped to 0..=100: a load of 2 on 8 cores is 25%.
+    pub fn load_pct(&self) -> Option<f64> {
+        let cores = self.cpu.as_ref().map_or(0, |c| c.cores.len());
+        let l = self.load?[0];
+        (cores > 0).then(|| ((l - self.load_floor) / cores as f64 * 100.0).clamp(0.0, 100.0))
     }
 
     /// The interface the net box shows (`n` cycles through [`Self::visible_ifaces`]).
@@ -269,5 +297,66 @@ pub mod demo {
         ];
         s.ui.table.update(&s.procs);
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn iface(name: &str, bytes: u64) -> IfaceSnap {
+        IfaceSnap {
+            name: name.into(),
+            up: true,
+            rx_bytes: bytes,
+            tx_bytes: 0,
+            rx_bps: None,
+            tx_bps: None,
+        }
+    }
+
+    #[test]
+    fn load_is_a_percent_of_the_cores_above_the_floor() {
+        let mut st = demo::state(); // 8 cores
+        st.load_floor = 15.0;
+        st.load = Some([15.0, 0.0, 0.0]);
+        assert_eq!(st.load_pct(), Some(0.0), "idle MediaTek");
+        st.load = Some([19.0, 0.0, 0.0]);
+        assert_eq!(st.load_pct(), Some(50.0), "4 of 8 cores busy");
+        st.load = Some([40.0, 0.0, 0.0]);
+        assert_eq!(st.load_pct(), Some(100.0), "clamped");
+        st.load = Some([10.0, 0.0, 0.0]);
+        assert_eq!(st.load_pct(), Some(0.0), "below the floor clamps at 0");
+        st.load_floor = 0.0;
+        st.load = Some([2.0, 0.0, 0.0]);
+        assert_eq!(st.load_pct(), Some(25.0), "no floor: 2 runnable on 8 cores");
+        st.load = None;
+        assert_eq!(st.load_pct(), None);
+    }
+
+    #[test]
+    fn the_net_box_opens_on_wifi_then_vpn_then_cellular_with_loopback_last() {
+        let mut st = State::new();
+        st.ifaces = vec![
+            iface("lo", 5),
+            iface("dummy0", 5),
+            iface("rmnet_data1", 7),
+            iface("tun0", 50),
+            iface("wlan0", 100),
+            iface("ccmni0", 0), // never carried a byte: hidden
+        ];
+        let names: Vec<&str> = st
+            .visible_ifaces()
+            .iter()
+            .map(|i| i.name.as_str())
+            .collect();
+        assert_eq!(names, ["wlan0", "tun0", "rmnet_data1", "dummy0", "lo"]);
+        assert_eq!(st.selected_iface().unwrap().name, "wlan0");
+        st.ifaces = vec![iface("lo", 5)];
+        assert_eq!(
+            st.selected_iface().unwrap().name,
+            "lo",
+            "lo alone is still shown"
+        );
     }
 }

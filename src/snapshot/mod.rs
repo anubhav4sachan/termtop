@@ -16,7 +16,7 @@ use crate::net::probes::{ProbeResult, Svc};
 use crate::net::rates::RateTracker;
 use crate::net::wifi::{tailscale_up, Wifi};
 use crate::sample::battery::Battery;
-use crate::sample::cpu::{CpuSampler, CpuSnapshot};
+use crate::sample::cpu::{load_floor, CpuSampler, CpuSnapshot};
 use crate::sample::mem::{disk_usage, read_meminfo, MemInfo};
 use crate::sample::proc::{Proc, ProcSampler};
 use crate::sys;
@@ -158,7 +158,7 @@ fn once_data(cfg: &Config, src: &Sources, battery: impl FnOnce() -> Option<Batte
         name: host_name(cfg),
         battery: battery(),
         load: si.map(|s| s.load),
-        load_floor: cfg.load_floor,
+        load_floor: load_floor(cfg.load_floor, &src.cpu_root),
         cores: count_cpus(&src.cpu_root),
         mem: read_meminfo(&src.meminfo).unwrap_or_default(),
         disk: disk_usage(&cfg.disk),
@@ -249,7 +249,10 @@ pub fn take_snapshot_with(cfg: &Config, src: &Sources, deps: &Deps, window: Dura
         time_unix: unix_now(),
         host: host_name(cfg),
         uptime_s: si.map(|s| s.uptime_s),
-        load: si.map(|s| s.load.map(|l| (l - cfg.load_floor).max(0.0))),
+        load: si.map(|s| {
+            s.load
+                .map(|l| (l - load_floor(cfg.load_floor, &src.cpu_root)).max(0.0))
+        }),
         cpu: cpu1,
         mem: read_meminfo(&src.meminfo).unwrap_or_default(),
         disk: disk_usage(&cfg.disk),

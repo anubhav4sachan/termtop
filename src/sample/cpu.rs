@@ -302,6 +302,19 @@ fn read_idle(cpu_dir: &Path, files: &mut Vec<(Kept, Kept)>) -> Option<(u64, u64)
     Some((time, usage))
 }
 
+/// The load average a phone shows at rest: MediaTek kernels (recognised by their `rq-stats`
+/// directory) idle at about 15 whatever the CPUs do, so that much is subtracted unless the user
+/// chose a floor with `--load-floor`; other kernels need none.
+pub fn load_floor(configured: Option<f64>, cpu_root: &Path) -> f64 {
+    configured.unwrap_or_else(|| {
+        if cpu_root.join("rq-stats/cpu_normalized_load").exists() {
+            15.0
+        } else {
+            0.0
+        }
+    })
+}
+
 /// `cpuN` lines of /proc/stat as `id -> (idle jiffies, total jiffies)`.
 fn read_jiffies(path: &Path) -> HashMap<usize, (u64, u64)> {
     let mut out = HashMap::new();
@@ -434,6 +447,24 @@ mod tests {
     }
 
     // ---- pure function -------------------------------------------------
+
+    #[test]
+    fn load_floor_follows_the_mediatek_marker_unless_given() {
+        let mtk = Tree::empty();
+        mtk.write(
+            "rq-stats/cpu_normalized_load",
+            "cpu(0): load(rel/abs) = 1/2\n",
+        );
+        let other = Tree::empty();
+        assert_eq!(load_floor(None, &mtk.0), 15.0, "MediaTek idles at about 15");
+        assert_eq!(load_floor(None, &other.0), 0.0);
+        assert_eq!(load_floor(Some(3.0), &mtk.0), 3.0, "the flag wins");
+        assert_eq!(
+            load_floor(Some(0.0), &mtk.0),
+            0.0,
+            "an explicit zero turns it off"
+        );
+    }
 
     #[test]
     fn busy_pct_half_idle() {

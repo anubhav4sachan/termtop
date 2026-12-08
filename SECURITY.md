@@ -33,7 +33,7 @@ The crate sets `unsafe_code = "deny"`. Exactly three files opt back in, and ther
 |---|---|
 | `src/sys.rs` | termios, `ioctl` for window size, `sysinfo`, `statvfs`, `kill`, `sigaction`, `localtime_r` |
 | `src/netlink_sys.rs` | the netlink socket (`RTM_GETLINK`, `RTM_GETADDR`) |
-| `src/gpu/raw.rs` | Mali kbase ioctls, `mmap`, `munmap`, `poll` on `/dev/mali0` (only with `--gpu` or for the static GPU line) |
+| `src/gpu/raw.rs` | Mali kbase ioctls, `mmap`, `munmap`, `poll` on `/dev/mali0` (live counters unless `--no-gpu`; the static GPU line always) |
 
 Netlink replies are treated as untrusted: lengths, attribute sizes and alignment are checked
 before any slice is taken, and the total size is capped. The GPU path is gated by a driver

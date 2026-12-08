@@ -26,8 +26,9 @@ pub struct Config {
     pub once: bool,
     pub name: Option<String>,
     pub disk: String,
-    /// Subtracted from the three load averages (MediaTek idles at ~15).
-    pub load_floor: f64,
+    /// Subtracted from the load averages; `None` picks 15 on MediaTek (it idles there) and 0
+    /// elsewhere, see `sample::cpu::load_floor`.
+    pub load_floor: Option<f64>,
     pub wifi_details: bool,
     pub gpu: bool,
     pub all_ifaces: bool,
@@ -59,9 +60,9 @@ impl Default for Config {
             once: false,
             name: None,
             disk: "/data".into(),
-            load_floor: 0.0,
+            load_floor: None,
             wifi_details: false,
-            gpu: false,
+            gpu: true,
             all_ifaces: false,
             version: false,
             selftest_status: false,
@@ -80,6 +81,7 @@ const SWITCHES: &[&str] = &[
     "--json",
     "--once",
     "--gpu",
+    "--no-gpu",
     "--all-ifaces",
     "--wifi-details",
     "--version",
@@ -147,6 +149,7 @@ pub fn parse_args(args: &[String]) -> Result<Config, String> {
             "--json" => c.json = true,
             "--once" => c.once = true,
             "--gpu" => c.gpu = true,
+            "--no-gpu" => c.gpu = false,
             "--all-ifaces" => c.all_ifaces = true,
             "--wifi-details" => c.wifi_details = true,
             "--version" | "-V" => c.version = true,
@@ -154,13 +157,14 @@ pub fn parse_args(args: &[String]) -> Result<Config, String> {
             "--disk" => c.disk = non_empty(flag, value()?)?,
             "--load-floor" => {
                 let v = value()?;
-                c.load_floor = v
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|f| f.is_finite() && (0.0..=1000.0).contains(f))
-                    .ok_or_else(|| {
-                        format!("--load-floor needs a number from 0 to 1000, got '{v}'")
-                    })?;
+                c.load_floor = Some(
+                    v.parse::<f64>()
+                        .ok()
+                        .filter(|f| f.is_finite() && (0.0..=1000.0).contains(f))
+                        .ok_or_else(|| {
+                            format!("--load-floor needs a number from 0 to 1000, got '{v}'")
+                        })?,
+                );
             }
             "--help" | "-h" => c.help = true,
             "--selftest-status" => c.selftest_status = true,
@@ -195,11 +199,12 @@ usage: termtop [options]
   --svc name:port,...  services to probe on loopback (empty list turns them off)
   --ping IP:PORT       probe latency to an IP literal (off by default)
   --no-cmdline         never read process command lines
-  --gpu                live Mali GPU counters (static GPU info is always shown)
+  --no-gpu             do not read the live Mali GPU counters (they are on by default)
   --all-ifaces         also list interfaces that never carried traffic
   --name NAME          host name shown in the header and --once (default: the system's)
   --disk PATH          filesystem for the storage line (default /data, falls back to /)
-  --load-floor N       subtract N from the load averages (MediaTek idles at about 15)
+  --load-floor N       subtract N from the load averages (default: 15 on MediaTek, which idles
+                       there, else 0)
   --once               print a 5-line summary and exit (fast; for .bashrc)
   --json               print one snapshot as JSON and exit
   --wifi-details       with --json: add SSID and BSSID if Android returns them
@@ -308,8 +313,8 @@ mod tests {
     #[test]
     fn new_flags_and_their_defaults() {
         let d = parse(&[]).unwrap();
-        assert_eq!((d.disk.as_str(), d.load_floor), ("/data", 0.0));
-        assert!(d.name.is_none() && !d.once && !d.gpu && !d.all_ifaces && !d.version);
+        assert_eq!((d.disk.as_str(), d.load_floor), ("/data", None));
+        assert!(d.name.is_none() && !d.once && d.gpu && !d.all_ifaces && !d.version);
         let c = parse(&[
             "--once",
             "--name",
@@ -325,8 +330,16 @@ mod tests {
         assert!(c.once && c.gpu && c.all_ifaces && c.version);
         assert_eq!(
             (c.name.as_deref(), c.disk.as_str(), c.load_floor),
-            (Some("motonas"), "/", 15.0)
+            (Some("motonas"), "/", Some(15.0))
         );
+    }
+
+    #[test]
+    fn gpu_counters_are_on_by_default_and_no_gpu_turns_them_off() {
+        assert!(parse(&[]).unwrap().gpu);
+        assert!(parse(&["--gpu"]).unwrap().gpu, "still accepted");
+        assert!(!parse(&["--no-gpu"]).unwrap().gpu);
+        assert!(parse(&["--no-gpu=1"]).is_err(), "a switch takes no value");
     }
 
     #[test]
@@ -362,7 +375,7 @@ mod tests {
             "--name",
             "--disk",
             "--load-floor",
-            "--gpu",
+            "--no-gpu",
             "--all-ifaces",
             "--wifi-details",
             "--version",

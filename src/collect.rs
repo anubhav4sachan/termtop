@@ -79,7 +79,7 @@ impl Collector {
         st.debug_header = cfg.selftest_status;
         st.host = cfg.name.clone().unwrap_or_else(sys::hostname);
         st.utc_offset_s = utc_offset();
-        st.load_floor = cfg.load_floor;
+        st.load_floor = crate::sample::cpu::load_floor(cfg.load_floor, &src.cpu_root);
         st.disk_path = cfg.disk.clone();
         st.all_ifaces = cfg.all_ifaces;
         st.ping_on = cfg.ping.is_some();
@@ -135,11 +135,11 @@ impl Collector {
         st.disk = disk_usage(&self.disk);
         self.net(now, st);
         self.sensors_into(st);
-        self.gpu_into(st);
 
         st.procs = self.procs.sample(now);
         st.ui.table.update(&st.procs);
         self.refresh_cmdline(st);
+        self.gpu_into(st); // after the process list: the clients are looked for among those
     }
 
     /// The detail line's command line, for whichever process the cursor is on now.
@@ -209,7 +209,8 @@ impl Collector {
             sample,
         };
         if st.ticks % GPU_CLIENT_EVERY == 1 {
-            st.gpu_clients = gpu::gpu_pids(&self.src.proc_root).len();
+            st.gpu_clients =
+                gpu::gpu_pids(&self.src.proc_root, st.procs.iter().map(|p| p.pid)).len();
         }
     }
 

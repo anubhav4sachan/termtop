@@ -33,7 +33,7 @@ It writes no files, opens no listening sockets and has no config or telemetry.
 For a short summary on every login, put this in `~/.bashrc`:
 
 ```sh
-termtop --once --name myphone --load-floor 15
+termtop --once --name myphone
 ```
 
 ## What Android blocks, and what termtop uses instead
@@ -42,13 +42,13 @@ termtop --once --name myphone --load-floor 15
 |---|---|---|---|
 | CPU per core | `/proc/stat` | `cpuidle/state*/time` | Derived, shown as `~` (see below) |
 | CPU frequency | governor | `scaling_cur_freq`, `cpuinfo_max_freq` | Clusters grouped by max clock |
-| Load, uptime | `/proc/loadavg` | `sysinfo(2)` | `--load-floor` for MediaTek |
+| Load, uptime | `/proc/loadavg` | `sysinfo(2)` | Shown as a percent of the cores; the 15 that MediaTek idles at is subtracted automatically (`--load-floor` overrides) |
 | Memory, swap | nothing | `/proc/meminfo` | |
 | Network rx/tx | `/proc/net`, `/sys/class/net` | netlink `RTM_GETLINK` | Exact counters, same as `ip -s link` |
 | Addresses | nothing | netlink `RTM_GETADDR` | `ip -o addr` fallback |
 | Storage | `/proc/diskstats` | `statvfs` | Used space matches `df`; no system disk I/O |
 | Processes | other users' | own-UID `/proc/<pid>` | Only your own (about 11 on a phone) |
-| GPU | every sysfs node | Mali kbase ioctls on `/dev/mali0` | `--gpu`, see below |
+| GPU | every sysfs node | Mali kbase ioctls on `/dev/mali0` | On by default, `--no-gpu` turns it off; see below |
 | Battery | `power_supply` sysfs | `termux-battery-status` | Needs the Termux:API app |
 | Wi-Fi | nothing | `termux-wifi-connectioninfo` | RSSI, speed, band; SSID is not shown (issue #1) |
 | Temperatures | thermal zones | battery only | CPU, GPU and SoC temperature are `n/a` |
@@ -64,15 +64,16 @@ across all cores on an idle system (spikes up to 30 to 50 points on a sleeping c
 That is why the panel says `CPU ~`. On devices where `/proc/stat` is readable, termtop uses it
 instead and `--json` reports `"method": "proc_stat"`. Process CPU% is exact.
 
-## GPU (`--gpu`)
+## GPU
 
-Opt-in. termtop opens `/dev/mali0` (world-writable on the tested phone), checks the driver
+termtop opens `/dev/mali0` (world-writable on the tested phone), checks the driver
 string, and reads hardware counters: utilisation, effective clock, shader, tiler and L2
 activity, plus which of your processes hold the GPU. The only driver on the whitelist is
 Mali **r32p1** (kbase interface 11.x, hardware counters v5, Mali-G57 tested). For any other
 driver termtop shows the driver string and nothing else. Utilisation is measured against the
 highest clock seen, since no readable clock exists, so it is marked `~`.
-Without `--gpu` the static GPU line (name, cores, L2) still shows.
+With `--no-gpu` only the static GPU line (name, cores, L2) shows. The effective clock is shown against
+the highest clock seen (a calibrated 940 MHz to start with), because the real maximum is not readable.
 
 ## Usage
 
@@ -83,11 +84,11 @@ termtop [options]
   --svc name:port,...  services to probe on loopback (empty list turns them off)
   --ping IP:PORT       probe latency to an IP literal (off by default)
   --no-cmdline         never read process command lines
-  --gpu                live Mali GPU counters
+  --no-gpu             do not read the live Mali GPU counters (they are on by default)
   --all-ifaces         also list interfaces that never carried traffic
   --name NAME          host name shown in the header and --once
   --disk PATH          filesystem for the storage line (default /data, falls back to /)
-  --load-floor N       subtract N from the load averages (MediaTek idles at about 15)
+  --load-floor N       subtract N from the load averages (default: 15 on MediaTek, else 0)
   --once               print a 5-line summary and exit
   --json               print one snapshot as JSON and exit
   --wifi-details       with --json: add SSID and BSSID if Android returns them

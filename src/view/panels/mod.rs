@@ -196,7 +196,7 @@ fn title(kind: BoxKind, st: &State) -> String {
 
 /// Text on a box's bottom border. The process box says it only lists this user's processes
 /// (Android hides the rest) and doubles as the prompt line for filter and kill.
-pub fn footer(kind: BoxKind, st: &State) -> Option<String> {
+pub fn footer(kind: BoxKind, st: &State, room: usize) -> Option<String> {
     if kind != BoxKind::Proc {
         return None;
     }
@@ -211,11 +211,34 @@ pub fn footer(kind: BoxKind, st: &State) -> Option<String> {
         }
         Input::Kill(k) => format!("kill {} ({})? [y/N]", clean(&k.target.name), k.target.pid),
         Input::Normal if !st.ui.status.is_empty() => clean(&st.ui.status),
-        Input::Normal => {
-            "own UID only · q quit  space pause  c m p i sort  / filter  k K kill  t tree  n net"
-                .into()
-        }
+        Input::Normal => fit_hints(
+            "own UID only · q quit  space pause  c m p i sort  / filter  k K kill  t tree  n net",
+            room,
+        ),
     })
+}
+
+/// `text` made of parts separated by two spaces, cut to `room` columns by dropping whole parts
+/// from the end (never in the middle of a hint). If even the first part is too long it is
+/// shortened.
+fn fit_hints(text: &str, room: usize) -> String {
+    let mut out = String::new();
+    for (i, part) in text.split("  ").enumerate() {
+        let next = if i == 0 {
+            part.to_string()
+        } else {
+            format!("{out}  {part}")
+        };
+        if visible_width(&next) > room {
+            break;
+        }
+        out = next;
+    }
+    if out.is_empty() {
+        trunc(text, room)
+    } else {
+        out
+    }
 }
 
 /// A rounded box of exactly `w`×`h` cells around `inner` (already `w-2` wide, `h-2` tall).
@@ -279,7 +302,9 @@ fn render_box(st: &State, b: &BoxSpec, detail: &Detail) -> Vec<String> {
         }
         k => {
             let inner = panel(k, st, w.saturating_sub(2), h.saturating_sub(2));
-            boxed(&title(k, st), footer(k, st).as_deref(), &inner, w, h)
+            // the border text has the box width minus corners and one space either side
+            let room = w.saturating_sub(6);
+            boxed(&title(k, st), footer(k, st, room).as_deref(), &inner, w, h)
         }
     }
 }
@@ -519,10 +544,33 @@ mod tests {
         let mut st = demo::state();
         st.ui.mode = Mode::Filter;
         st.ui.table.push_filter('x');
-        assert_eq!(footer(BoxKind::Proc, &st).unwrap(), "filter: x_");
+        assert_eq!(footer(BoxKind::Proc, &st, 80).unwrap(), "filter: x_");
         st.ui.mode = Mode::Normal;
         st.ui.status = "kill cancelled".into();
-        assert_eq!(footer(BoxKind::Proc, &st).unwrap(), "kill cancelled");
+        assert_eq!(footer(BoxKind::Proc, &st, 80).unwrap(), "kill cancelled");
         assert!(proc_title(&st).contains("/x"), "{}", proc_title(&st));
+    }
+
+    #[test]
+    fn the_key_hints_drop_whole_instead_of_ending_mid_word() {
+        let st = demo::state();
+        let all = footer(BoxKind::Proc, &st, 200).unwrap();
+        assert!(all.ends_with("n net") && all.contains("t tree"), "{all}");
+        for room in 21..=all.len() {
+            let f = footer(BoxKind::Proc, &st, room).unwrap();
+            assert!(visible_width(&f) <= room, "{room}: {f:?}");
+            assert!(all.starts_with(&f), "{room}: a prefix of the full text");
+            let rest = &all[f.len()..];
+            assert!(
+                rest.is_empty() || rest.starts_with("  "),
+                "{room}: cut inside a hint: {f:?} | {rest:?}"
+            );
+        }
+        assert_eq!(
+            footer(BoxKind::Proc, &st, 36).unwrap(),
+            "own UID only · q quit  space pause"
+        );
+        // too narrow for even the first part: shortened, never longer than the room
+        assert!(visible_width(&footer(BoxKind::Proc, &st, 10).unwrap()) <= 10);
     }
 }

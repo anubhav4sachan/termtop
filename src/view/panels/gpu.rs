@@ -1,4 +1,4 @@
-//! GPU box: static facts always, live counters only with `--gpu`.
+//! GPU box: static facts always, live counters unless switched off with `--no-gpu`.
 
 use super::{fit, heat, paint};
 use crate::gpu::GpuInfo;
@@ -32,7 +32,7 @@ pub fn gpu_panel(st: &State, w: usize, h: usize) -> Vec<String> {
             if st.gpu_live {
                 "waiting for the first counter sample".to_string()
             } else {
-                "live counters: run with --gpu".to_string()
+                "live counters off (--no-gpu)".to_string()
             },
         ],
         GpuSnap::Live { info, sample } => {
@@ -43,7 +43,8 @@ pub fn gpu_panel(st: &State, w: usize, h: usize) -> Vec<String> {
                 None => "util  n/a".to_string(),
             };
             if let Some(e) = eff {
-                first += &format!("  {e:.0}MHz (eff)");
+                let peak = sample.as_ref().map_or(0.0, |s| s.peak_mhz);
+                first += &format!("  {e:.0}/{peak:.0}MHz (eff/peak)");
             }
             let room = w.saturating_sub(visible_width(&first) + 2).min(30);
             if room >= 6 {
@@ -84,10 +85,10 @@ mod tests {
                 && l[0].contains("512K L2"),
             "{l:?}"
         );
-        assert!(l[1].contains("--gpu"), "{l:?}");
+        assert!(l[1].contains("--no-gpu"), "{l:?}");
         assert!(
             !l.iter().any(|x| x.contains("util")),
-            "no counters without the flag: {l:?}"
+            "no counters when switched off: {l:?}"
         );
     }
 
@@ -102,6 +103,7 @@ mod tests {
                 ts_ns: 1,
                 util_pct: Some(42.0),
                 eff_mhz: Some(400.0),
+                peak_mhz: 940.0,
                 raw_blocks: vec![],
             }),
         };
@@ -110,7 +112,7 @@ mod tests {
         }
         let l = gpu_panel(&st, 80, 2);
         assert!(
-            l[0].contains("util  42%") && l[0].contains("400MHz (eff)"),
+            l[0].contains("util  42%") && l[0].contains("400/940MHz (eff/peak)"),
             "{l:?}"
         );
         assert!(

@@ -228,9 +228,9 @@ mod tests {
     #[test]
     fn proc_panel_footer_says_own_uid_only() {
         let st = demo::state();
-        let f = footer(BoxKind::Proc, &st).unwrap();
+        let f = footer(BoxKind::Proc, &st, 80).unwrap();
         assert!(f.starts_with("own UID only"), "{f}");
-        assert!(footer(BoxKind::Cpu, &st).is_none());
+        assert!(footer(BoxKind::Cpu, &st, 80).is_none());
     }
 
     #[test]

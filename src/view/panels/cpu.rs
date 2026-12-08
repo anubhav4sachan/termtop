@@ -22,22 +22,24 @@ fn pct_text(c: &CoreStat, tilde: bool) -> String {
     }
 }
 
-/// `c3 ███▍      ~41%  1.2G`, shortened to `cw` columns by dropping the clock, then the bar.
+/// `c3 ███▍      ~41%  1.2G/2.0G`, shortened to `cw` columns: the maximum clock goes first,
+/// then the current one, then the bar.
 fn core_cell(st: &State, c: &CoreStat, tilde: bool, cw: usize) -> String {
     let label = format!("c{:<2}", c.id);
     let pct = format!("{:>5}", pct_text(c, tilde));
-    let freq = c
-        .cur_khz
-        .filter(|_| c.online)
-        .map_or("     ".into(), |k| format!("{:>5}", ghz(k)));
-    let fixed = label.len() + 1 + pct.len() + 1 + freq.len();
-    let (with_freq, bw) = if cw >= fixed + 6 {
-        (true, (cw - fixed - 1).min(24))
-    } else {
-        (
-            false,
-            cw.saturating_sub(label.len() + 1 + pct.len() + 1).min(24),
-        )
+    let cur = c.cur_khz.filter(|_| c.online);
+    let cur_only = cur.map_or("     ".into(), |k| format!("{:>5}", ghz(k)));
+    let both = match (cur, c.max_khz) {
+        (Some(k), Some(m)) => format!("{:>9}", format!("{}/{}", ghz(k), ghz(m))),
+        _ => cur_only.clone(),
+    };
+    let head = label.len() + 1 + pct.len() + 1;
+    let freq = [both, cur_only]
+        .into_iter()
+        .find(|f| cw >= head + f.len() + 6);
+    let (with_freq, bw) = match &freq {
+        Some(f) => (true, (cw - head - f.len() - 1).min(24)),
+        None => (false, cw.saturating_sub(head).min(24)),
     };
     let colored = match c.busy_pct.filter(|_| c.online) {
         Some(p) => paint(st.color, heat(p), &pct),
@@ -45,14 +47,15 @@ fn core_cell(st: &State, c: &CoreStat, tilde: bool, cw: usize) -> String {
     };
     let b = bar(st, c.busy_pct.filter(|_| c.online).unwrap_or(0.0), bw);
     let mut s = format!("{label} {b} {colored}");
-    if with_freq {
-        s += &format!(" {freq}");
+    if let (true, Some(f)) = (with_freq, freq) {
+        s += &format!(" {f}");
     }
     s
 }
 
-/// Mean clock of the online cores of each cluster, slowest cluster first: `little 1.2G  big 2.0G`.
-fn clusters(cores: &[CoreStat]) -> String {
+/// Mean clock of the online cores of each cluster, slowest cluster first, with its maximum
+/// when `with_max`: `little 1.2G/2.0G  big 2.0G/2.4G`.
+fn clusters(cores: &[CoreStat], with_max: bool) -> String {
     let mut ids: Vec<usize> = cores.iter().map(|c| c.cluster).collect();
     ids.sort_unstable();
     ids.dedup();
@@ -73,10 +76,20 @@ fn clusters(cores: &[CoreStat]) -> String {
             };
             match khz.len() {
                 0 => format!("{name} n/a"),
-                n => format!(
-                    "{name} {}",
-                    ghz((khz.iter().map(|&k| u64::from(k)).sum::<u64>() / n as u64) as u32)
-                ),
+                n => {
+                    let cur =
+                        ghz((khz.iter().map(|&k| u64::from(k)).sum::<u64>() / n as u64) as u32);
+                    let max = cores
+                        .iter()
+                        .filter(|c| c.cluster == id)
+                        .filter_map(|c| c.max_khz)
+                        .max()
+                        .filter(|_| with_max);
+                    match max {
+                        Some(m) => format!("{name} {cur}/{}", ghz(m)),
+                        None => format!("{name} {cur}"),
+                    }
+                }
             }
         })
         .collect();
@@ -96,7 +109,16 @@ pub fn cpu_panel(st: &State, w: usize, h: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     if h >= 2 {
         for chunk in cpu.cores.chunks(per_line).take(h - 1) {
-            let cells: Vec<String> = chunk.iter().map(|c| core_cell(st, c, tilde, cw)).collect();
+            // two to a line: one column stays free between the cells
+            let cell_w = if per_line > 1 {
+                cw.saturating_sub(1)
+            } else {
+                cw
+            };
+            let cells: Vec<String> = chunk
+                .iter()
+                .map(|c| core_cell(st, c, tilde, cell_w))
+                .collect();
             let mut line = String::new();
             for (i, cell) in cells.iter().enumerate() {
                 line += &if i + 1 < cells.len() {
@@ -111,10 +133,15 @@ pub fn cpu_panel(st: &State, w: usize, h: usize) -> Vec<String> {
     let total = cpu.total_pct.map_or("?".to_string(), |p| {
         format!("{}{p:.0}%", if tilde { "~" } else { "" })
     });
-    let load = st.load.map_or(String::new(), |l| {
-        format!("  load {:.1}", (l[0] - st.load_floor).max(0.0))
-    });
-    let mut summary = format!("{total} total{load}  {}", clusters(&cpu.cores));
+    let load = st
+        .load_pct()
+        .map_or(String::new(), |p| format!("  load {p:.0}%"));
+    let summary_with = |max| format!("{total} total{load}  {}", clusters(&cpu.cores, max));
+    // the maximum clocks are the first thing to give way on a narrow box
+    let mut summary = summary_with(true);
+    if visible_width(&summary) > w {
+        summary = summary_with(false);
+    }
     if tilde && visible_width(&summary) + 14 <= w {
         summary += "  (cpuidle est.)";
     }
@@ -150,14 +177,58 @@ mod tests {
         );
         assert!(l[6].contains("~41%") && l[6].contains("2.0G"), "{:?}", l[6]);
         let last = l.last().unwrap();
+        assert!(last.contains("~12% total"), "{last:?}");
         assert!(
-            last.contains("~12% total") && last.contains("load 0.4"),
+            last.contains("little 1.2G/2.0G") && last.contains("big 2.0G/2.0G"),
             "{last:?}"
         );
+    }
+
+    #[test]
+    fn every_core_shows_its_maximum_clock_next_to_the_current_one() {
+        let l = cpu_panel(&demo::state(), 80, 9);
+        assert!(l[0].contains("1.2G/2.0G"), "{:?}", l[0]);
+        // tighter: the maximum goes first, then the current clock, so nothing is cut mid-number
+        let tight = cpu_panel(&demo::state(), 48, 5); // two cores per 24-column cell
         assert!(
-            last.contains("little 1.2G") && last.contains("big 2.0G"),
-            "{last:?}"
+            tight[0].contains("1.2G") && !tight[0].contains('/'),
+            "{:?}",
+            tight[0]
         );
+        let mut st = demo::state();
+        st.cpu.as_mut().unwrap().cores[0].max_khz = None;
+        assert!(
+            !cpu_panel(&st, 80, 9)[0].contains('/'),
+            "unknown max is left out"
+        );
+    }
+
+    #[test]
+    fn two_cores_on_a_line_never_touch() {
+        for w in 30..=100 {
+            let l = cpu_panel(&demo::state(), w, 5); // 4 core lines: two cores each
+            for line in &l[..4] {
+                let second = line.find(" c").map(|i| i + 1);
+                let any_glued = line.char_indices().any(|(i, ch)| {
+                    ch == 'c' && i > 0 && Some(i) != second && {
+                        let prev = line[..i].chars().last().unwrap();
+                        prev != ' ' && line[i..].chars().nth(1).is_some_and(|d| d.is_ascii_digit())
+                    }
+                });
+                assert!(!any_glued, "{w}: {line:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn load_shows_as_a_percent_of_capacity() {
+        let mut st = demo::state();
+        st.load_floor = 15.0;
+        st.load = Some([19.0, 0.0, 0.0]);
+        let last = cpu_panel(&st, 80, 9).pop().unwrap();
+        assert!(last.contains("load 50%"), "{last:?}");
+        st.load = None;
+        assert!(!cpu_panel(&st, 80, 9).pop().unwrap().contains("load"));
     }
 
     #[test]
