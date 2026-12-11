@@ -80,7 +80,7 @@ Other facts: `termux-*` calls cost ~0.05-0.08 s CPU and ~0.9 s wall each, so the
 ### 5.3 Network panel (new method)
 - Per-interface rx/tx bytes/packets/errors/drops from netlink `RTM_GETLINK` (`IFLA_STATS64`), no fork. A dump with ~25 interfaces spans several `NLM_F_MULTI` datagrams, so the reader loops `recv` until `NLMSG_DONE` with `SO_RCVTIMEO` (1 s) and a total message/byte cap. Addresses come from `RTM_GETADDR` on the same socket every 30 s instead of forking `ip -o addr`; `ip -o addr` stays only as the fallback when netlink is refused. Rates = Δbytes/Δwall with counter-wrap and interface-reset guards.
 - Interfaces on motonas: `wlan0`, `tun0` (Tailscale), `ccmni0-20` (cellular, mostly idle; hide interfaces with zero traffic by default, `--all-ifaces` shows them), `lo`, `dummy0`.
-- Panel: selected interface (cycle with `n`), rx/tx rate, rx/tx graphs, totals since start and since boot (kernel counters), addresses, Tailscale state (CGNAT address on a `tun*`/`tailscale*` interface), Wi-Fi RSSI/speed/band, SSH session count, optional `--ping` latency, loopback service probes (sshd:8022, ntfy:8095 by default).
+- Panel: selected interface (cycle with `n`), rx/tx rate, rx/tx graphs, totals since start and since boot (kernel counters), addresses, Tailscale state (CGNAT address on a `tun*`/`tailscale*` interface), Wi-Fi RSSI/speed/band, SSH session count, optional `--ping` latency, loopback service probes (sshd:8022 by default; more with `--svc`).
 - Fallback if netlink is refused on another device: `ip -s link` every 3 s and `ip -o addr` every 30 s (forks; flagged in the UI), then "n/a".
 
 ### 5.4 GPU panel (new; counters on by default, `--no-gpu` to turn off)

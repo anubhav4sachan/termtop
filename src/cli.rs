@@ -42,16 +42,10 @@ impl Default for Config {
         Config {
             interval: Duration::from_secs(2),
             sensor_interval: Duration::from_secs(30),
-            svcs: vec![
-                Svc {
-                    name: "sshd".into(),
-                    port: 8022,
-                },
-                Svc {
-                    name: "ntfy".into(),
-                    port: 8095,
-                },
-            ],
+            svcs: vec![Svc {
+                name: "sshd".into(),
+                port: 8022,
+            }],
             ping: None,
             no_cmdline: false,
             json: false,
@@ -196,7 +190,7 @@ termtop: a small system monitor for unrooted Termux
 usage: termtop [options]
   --interval D         screen refresh (default 2s, minimum 100ms)
   --sensor-interval D  battery poll; wifi and addresses poll at 2x and 3x (default 30s, minimum 5s)
-  --svc name:port,...  services to probe on loopback (empty list turns them off)
+  --svc name:port,...  services to probe on loopback (default sshd:8022; empty list turns them off)
   --ping IP:PORT       probe latency to an IP literal (off by default)
   --no-cmdline         never read process command lines
   --no-gpu             do not read the live Mali GPU counters (they are on by default)
@@ -230,7 +224,14 @@ mod tests {
         // measured on the phone: 1 s / 10 s costs 1.7% of a core, 2 s / 30 s costs 0.86%
         assert_eq!(c.interval, Duration::from_secs(2));
         assert_eq!(c.sensor_interval, Duration::from_secs(30));
-        assert_eq!(c.svcs.len(), 2);
+        assert_eq!(
+            c.svcs,
+            vec![Svc {
+                name: "sshd".into(),
+                port: 8022
+            }],
+            "only sshd is probed by default"
+        );
         assert!(c.ping.is_none() && !c.no_cmdline && !c.json);
     }
 

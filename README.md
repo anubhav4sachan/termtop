@@ -81,7 +81,7 @@ the highest clock seen (a calibrated 940 MHz to start with), because the real ma
 termtop [options]
   --interval D         screen refresh (default 2s, minimum 100ms)
   --sensor-interval D  battery poll; wifi and addresses poll at 2x and 3x (default 30s, minimum 5s)
-  --svc name:port,...  services to probe on loopback (empty list turns them off)
+  --svc name:port,...  services to probe on loopback (default sshd:8022; empty list turns them off)
   --ping IP:PORT       probe latency to an IP literal (off by default)
   --no-cmdline         never read process command lines
   --no-gpu             do not read the live Mali GPU counters (they are on by default)
