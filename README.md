@@ -41,7 +41,7 @@ termtop --once --name myphone
 | Panel | Android blocks | termtop reads | Notes |
 |---|---|---|---|
 | CPU per core | `/proc/stat` | `cpuidle/state*/time` | Derived, shown as `~` (see below) |
-| CPU frequency | governor | `scaling_cur_freq`, `cpuinfo_max_freq` | Clusters grouped by max clock |
+| CPU frequency | governor | `scaling_cur_freq`, `cpuinfo_max_freq` | Clusters grouped by max clock. A cluster shares one clock, so it is shown once per cluster, on its first core (`500M/2.0G`), and every core row shows its own usage |
 | Load, uptime | `/proc/loadavg` | `sysinfo(2)` | Shown as a percent of the cores; the 15 that MediaTek idles at is subtracted automatically (`--load-floor` overrides) |
 | Memory, swap | nothing | `/proc/meminfo` | |
 | Network rx/tx | `/proc/net`, `/sys/class/net` | netlink `RTM_GETLINK` | Exact counters, same as `ip -s link` |

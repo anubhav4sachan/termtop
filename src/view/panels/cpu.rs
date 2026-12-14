@@ -22,14 +22,24 @@ fn pct_text(c: &CoreStat, tilde: bool) -> String {
     }
 }
 
+/// The core that carries its cluster's clock: the first online one that reports it. A cluster
+/// shares one clock, so showing it on every core would repeat the same number.
+fn clock_core(cores: &[CoreStat], cluster: usize) -> Option<&CoreStat> {
+    cores
+        .iter()
+        .find(|c| c.cluster == cluster && c.online && c.cur_khz.is_some())
+}
+
 /// `c3 ███▍      ~41%  1.2G/2.0G`, shortened to `cw` columns: the maximum clock goes first,
-/// then the current one, then the bar.
-fn core_cell(st: &State, c: &CoreStat, tilde: bool, cw: usize) -> String {
+/// then the current one, then the bar. `lead` is the cluster's clock core: only that core's
+/// row shows the clock, the others keep the same blank space so the bars line up.
+fn core_cell(st: &State, c: &CoreStat, lead: Option<&CoreStat>, tilde: bool, cw: usize) -> String {
     let label = format!("c{:<2}", c.id);
     let pct = format!("{:>5}", pct_text(c, tilde));
-    let cur = c.cur_khz.filter(|_| c.online);
+    let src = lead.unwrap_or(c);
+    let cur = src.cur_khz.filter(|_| src.online);
     let cur_only = cur.map_or("     ".into(), |k| format!("{:>5}", ghz(k)));
-    let both = match (cur, c.max_khz) {
+    let both = match (cur, src.max_khz) {
         (Some(k), Some(m)) => format!("{:>9}", format!("{}/{}", ghz(k), ghz(m))),
         _ => cur_only.clone(),
     };
@@ -48,7 +58,8 @@ fn core_cell(st: &State, c: &CoreStat, tilde: bool, cw: usize) -> String {
     let b = bar(st, c.busy_pct.filter(|_| c.online).unwrap_or(0.0), bw);
     let mut s = format!("{label} {b} {colored}");
     if let (true, Some(f)) = (with_freq, freq) {
-        s += &format!(" {f}");
+        let shown = lead.is_some_and(|l| l.id == c.id);
+        s += &format!(" {}", if shown { f } else { " ".repeat(f.len()) });
     }
     s
 }
@@ -117,7 +128,7 @@ pub fn cpu_panel(st: &State, w: usize, h: usize) -> Vec<String> {
             };
             let cells: Vec<String> = chunk
                 .iter()
-                .map(|c| core_cell(st, c, tilde, cell_w))
+                .map(|c| core_cell(st, c, clock_core(&cpu.cores, c.cluster), tilde, cell_w))
                 .collect();
             let mut line = String::new();
             for (i, cell) in cells.iter().enumerate() {
@@ -185,10 +196,49 @@ mod tests {
     }
 
     #[test]
-    fn every_core_shows_its_maximum_clock_next_to_the_current_one() {
+    fn the_clock_and_its_maximum_show_once_per_cluster_on_its_first_core() {
+        // a cluster shares one clock, so only its first core carries it; usage is per core
         let l = cpu_panel(&demo::state(), 80, 9);
         assert!(l[0].contains("1.2G/2.0G"), "{:?}", l[0]);
-        // tighter: the maximum goes first, then the current clock, so nothing is cut mid-number
+        assert!(
+            l[6].contains("2.0G/2.0G") || l[6].contains("/2.0G"),
+            "{:?}",
+            l[6]
+        );
+        for i in [1, 2, 3, 4, 5, 7] {
+            assert!(
+                !l[i].contains(['M', 'G']),
+                "c{i} repeats the clock: {:?}",
+                l[i]
+            );
+            assert!(
+                l[i].contains('%') || l[i].contains("n/a"),
+                "usage stays: {:?}",
+                l[i]
+            );
+        }
+        // the bars keep their width, so the columns line up whether or not a row has the clock
+        let col = |i: usize| l[i].chars().position(|ch| ch == '%').unwrap();
+        assert!((1..=5).all(|i| col(i) == col(0)), "{l:?}");
+    }
+
+    #[test]
+    fn the_clock_moves_to_the_next_online_core_when_the_first_is_offline() {
+        let mut st = demo::state();
+        {
+            let cores = &mut st.cpu.as_mut().unwrap().cores;
+            cores[0].online = false;
+            cores[0].cur_khz = None;
+        }
+        let l = cpu_panel(&st, 80, 9);
+        assert!(!l[0].contains(['M', 'G']), "{:?}", l[0]);
+        assert!(l[1].contains("/2.0G"), "{:?}", l[1]);
+        assert!(!l[2].contains(['M', 'G']), "{:?}", l[2]);
+    }
+
+    #[test]
+    fn tight_boxes_drop_the_maximum_then_the_clock_on_the_lead_core() {
+        // the maximum goes first, then the current clock, so nothing is cut mid-number
         let tight = cpu_panel(&demo::state(), 48, 5); // two cores per 24-column cell
         assert!(
             tight[0].contains("1.2G") && !tight[0].contains('/'),

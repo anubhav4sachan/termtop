@@ -209,5 +209,5 @@ Exact bar/graph glyph choices and colors, key bindings beyond those listed, inte
 ## 12. Changes after the first on-device run (2026-12-07, user requests)
 - GPU live counters are on by default; `--no-gpu` turns them off, `--gpu` is still accepted.
 - Load is shown as a percent of capacity, with the MediaTek idle floor of 15 applied automatically.
-- Each core's maximum clock is shown beside the current one (`1.2G/2.0G`, current only when the box is narrow); the GPU shows its effective clock against the peak it has reached (`400/940MHz`).
+- A cluster shares one clock (checked on the phone: `related_cpus` 0-5 and 6-7, one `mt-cpufreq` domain each), so the current and maximum clock (`1.2G/2.0G`, current only when the box is narrow) are shown once per cluster, on its first online core; the other cores keep the same blank space and show only their own usage; the GPU shows its effective clock against the peak it has reached (`400/940MHz`).
 - The net box opens on the first real interface, loopback last; the footer drops key hints whole instead of cutting one mid-word.
