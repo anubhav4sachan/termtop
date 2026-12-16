@@ -307,17 +307,56 @@ fn live_gpu_is_requested_unless_no_gpu() {
 }
 
 #[test]
-fn json_strings_are_cleaned_and_ssh_sessions_counted() {
+fn json_strings_are_cleaned() {
     let mut c = cfg();
     c.name = Some("evil\x1b[2J\u{9b}host".into());
-    let mut snap = take_snapshot_with(&c, &src(), &empty(), Duration::from_millis(30));
-    snap.procs[0].name = "sshd-session".into();
-    snap.ssh_sessions = 1;
+    let snap = take_snapshot_with(&c, &src(), &empty(), Duration::from_millis(30));
     let j = to_json(&snap);
     assert!(!j.contains(['\x1b', '\u{9b}']), "{j:?}");
     assert!(j.contains("\"host\":\"evil[2Jhost\""), "{j}");
-    assert!(j.contains("\"ssh_sessions\":1"));
     assert!(j.starts_with('{') && j.ends_with('}') && !j.contains('\n'));
+}
+
+/// A scratch `/proc` that is removed again even when the test panics.
+struct ScratchProc(std::path::PathBuf);
+impl ScratchProc {
+    fn new(name: &str, procs: &[(u32, &str)]) -> ScratchProc {
+        let root = std::env::temp_dir().join(format!("termtop-snap-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (pid, comm) in procs {
+            let d = root.join(pid.to_string());
+            std::fs::create_dir_all(&d).unwrap();
+            let stat = format!(
+                "{pid} ({comm}) S 1 1 0 0 -1 0 0 0 0 0 5 0 0 0 20 0 1 0 100 1000000 250 0\n"
+            );
+            std::fs::write(d.join("stat"), stat).unwrap();
+        }
+        ScratchProc(root)
+    }
+}
+impl Drop for ScratchProc {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn ssh_sessions_counts_only_sshd_session_processes() {
+    let sc = ScratchProc::new(
+        "ssh",
+        &[
+            (10, "sshd-session"),
+            (11, "sshd-session"),
+            (12, "sshd"), // the listener is not a session
+            (13, "bash"),
+        ],
+    );
+    let mut s = src();
+    s.proc_root = sc.0.clone();
+    let snap = take_snapshot_with(&cfg(), &s, &empty(), Duration::from_millis(30));
+    assert_eq!(snap.ssh_sessions, 2);
+    assert!(to_json(&snap).contains("\"ssh_sessions\":2"));
+    assert_eq!(snap.procs.len(), 4, "the count does not shrink the list");
 }
 
 #[test]
