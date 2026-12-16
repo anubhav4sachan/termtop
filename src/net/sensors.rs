@@ -438,12 +438,34 @@ mod tests {
 
     #[test]
     fn failed_command_publishes_none_not_stale_or_zero() {
+        // succeeds while the flag file is absent, fails once it exists
+        let flag = tmp("stale-flag");
+        let _ = std::fs::remove_file(&flag);
         let mut c = cfg();
-        c.battery_cmd = argv(&["/nonexistent/termux-battery-status"]);
+        c.battery_cmd = argv(&[
+            "sh",
+            "-c",
+            r#"test -e "$0" && exit 1; printf '{"percentage":50,"status":"DISCHARGING"}'"#,
+            flag.to_str().unwrap(),
+        ]);
         let (s, sh) = Sensors::spawn(c);
-        wait(|| sh.wifi.lock().unwrap().clone(), Duration::from_secs(2)).unwrap();
-        assert!(sh.battery.lock().unwrap().is_none());
+        let first = wait(
+            || sh.battery.lock().unwrap().clone(),
+            Duration::from_secs(2),
+        );
+        assert_eq!(first.and_then(|b| b.pct), Some(50), "a good first reading");
+        std::fs::write(&flag, "").unwrap();
+        s.kick();
+        let cleared = wait(
+            || sh.battery.lock().unwrap().is_none().then_some(()),
+            Duration::from_secs(2),
+        );
+        assert!(
+            cleared.is_some(),
+            "the old reading was kept after a failure"
+        );
         s.stop();
+        let _ = std::fs::remove_file(&flag);
     }
 
     #[test]
@@ -574,12 +596,15 @@ mod tests {
     #[test]
     fn garbage_ip_output_is_none_not_an_empty_list() {
         let mut c = cfg();
-        c.addr_cmd = argv(&["printf", "garbage\\n"]);
-        let (s, sh) = Sensors::spawn(c);
-        wait(|| sh.wifi.lock().unwrap().clone(), Duration::from_secs(2)).unwrap();
-        std::thread::sleep(Duration::from_millis(150));
-        assert!(sh.addrs.lock().unwrap().is_none());
-        s.stop();
+        for (out, want) in [
+            ("garbage\\n", None),
+            ("", None),
+            ("1: lo    inet 127.0.0.1/8 scope host lo\\\\\n", Some(1)),
+        ] {
+            c.addr_cmd = argv(&["printf", out]);
+            let got = read_addrs(&c).map(|a| a.len());
+            assert_eq!(got, want, "{out:?}");
+        }
     }
 
     #[test]
