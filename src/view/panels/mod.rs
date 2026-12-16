@@ -676,6 +676,56 @@ mod tests {
     }
 
     #[test]
+    fn collapsed_boxes_are_one_labelled_row_each_and_the_process_box_keeps_its_border() {
+        let st = demo::state();
+        let lay = layout(
+            80,
+            20,
+            &LayoutOpts {
+                cores: st.core_count().max(1),
+            },
+        );
+        assert!(lay.detail.collapsed, "20 rows collapse the boxes");
+        let mut seen = Vec::new();
+        for b in &lay.boxes {
+            let lines = render_box(&st, b, &lay.detail);
+            assert_eq!(lines.len(), usize::from(b.h), "{:?}", b.kind);
+            assert!(
+                lines.iter().all(|l| visible_width(l) == usize::from(b.w)),
+                "{:?}: every line is exactly the box width",
+                b.kind
+            );
+            match b.kind {
+                BoxKind::Proc => assert!(lines[0].starts_with('┌'), "{lines:?}"),
+                BoxKind::Header => {}
+                k => {
+                    assert!(
+                        !lines.iter().any(|l| l.contains('┌')),
+                        "{k:?} has no border"
+                    );
+                    assert!(
+                        lines[0].starts_with(collapsed_label(k)),
+                        "{k:?}: {:?}",
+                        lines[0]
+                    );
+                    // the body is laid out for the room left after the label, not cut to fit
+                    let label = collapsed_label(k);
+                    let body = panel(k, &st, usize::from(b.w) - label.len(), usize::from(b.h));
+                    assert_eq!(
+                        lines[0].trim_end(),
+                        format!("{label}{}", body[0]).trim_end()
+                    );
+                    seen.push(k);
+                }
+            }
+        }
+        assert!(
+            seen.contains(&BoxKind::Cpu) && seen.contains(&BoxKind::Mem),
+            "{seen:?}"
+        );
+    }
+
+    #[test]
     fn too_small_says_so_and_draws_nothing_else() {
         let mut out = Vec::new();
         frame(&demo::state(), 19, 30, &mut out);
