@@ -17,7 +17,7 @@ fn is_closed(e: &io::Error) -> bool {
     matches!(
         e.kind(),
         io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
-    ) || e.raw_os_error() == Some(5) // EIO: the pty went away
+    ) || e.raw_os_error() == Some(libc::EIO) // the pty went away
 }
 
 /// Writes all of `b` and flushes. A reader that went away is `Closed` (exit quietly, status 0);
@@ -70,12 +70,12 @@ mod tests {
 
     #[test]
     fn eio_and_connection_reset_are_closed_too() {
-        let eio = Fail(io::Error::from_raw_os_error(5));
+        let eio = Fail(io::Error::from_raw_os_error(libc::EIO));
         assert!(matches!(
             write_all(&mut { eio }, b"x"),
             Err(WriteError::Closed)
         ));
-        let reset = Fail(io::Error::from_raw_os_error(104)); // ECONNRESET
+        let reset = Fail(io::Error::from_raw_os_error(libc::ECONNRESET));
         assert!(matches!(
             write_all(&mut { reset }, b"x"),
             Err(WriteError::Closed)
@@ -84,9 +84,9 @@ mod tests {
 
     #[test]
     fn other_errors_propagate() {
-        let enospc = Fail(io::Error::from_raw_os_error(28));
+        let enospc = Fail(io::Error::from_raw_os_error(libc::ENOSPC));
         match write_all(&mut { enospc }, b"x") {
-            Err(WriteError::Io(e)) => assert_eq!(e.raw_os_error(), Some(28)),
+            Err(WriteError::Io(e)) => assert_eq!(e.raw_os_error(), Some(libc::ENOSPC)),
             other => panic!("expected Io(ENOSPC), got {other:?}"),
         }
     }

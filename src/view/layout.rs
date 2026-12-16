@@ -328,7 +328,7 @@ mod tests {
 
     #[test]
     fn zero_size_is_too_small_no_panic() {
-        for (c, r) in [(0, 0), (0, 24), (80, 0), (0, 0)] {
+        for (c, r) in [(0, 0), (0, 24), (80, 0)] {
             let l = layout(c, r, &O8);
             assert_eq!(l.mode, Mode::TooSmall);
             assert!(l.boxes.is_empty());

@@ -323,13 +323,13 @@ mod tests {
         let raw = Libc::new();
         // 20-byte request with a 4-byte argument: refused before any syscall
         let req = (1u64 << 30) | (20 << 16) | (0x80 << 8) | 8;
-        assert_eq!(raw.ioctl(-1, req, &mut [0u8; 4]), Err(22));
+        assert_eq!(raw.ioctl(-1, req, &mut [0u8; 4]), Err(libc::EINVAL));
         assert_eq!(
             raw.ioctl_with_buf(-1, req, &mut [0u8; 4], &mut [0u8; 8]),
-            Err(22)
+            Err(libc::EINVAL)
         );
         // with the right size the call reaches the kernel and fails there (EBADF), not EINVAL
-        assert_eq!(raw.ioctl(-1, req, &mut [0u8; 20]), Err(9));
+        assert_eq!(raw.ioctl(-1, req, &mut [0u8; 20]), Err(libc::EBADF));
     }
 
     #[test]
