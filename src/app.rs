@@ -291,12 +291,18 @@ pub fn run(cfg: &Config) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::os::unix::process::ExitStatusExt;
 
     fn fixtures() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
     }
 
     fn app() -> App {
+        app_on(fixtures().join("proc"))
+    }
+
+    fn app_on(proc_root: PathBuf) -> App {
         let cfg = Config::default();
         let mut sc = sensor_cfg(&cfg);
         for c in [&mut sc.battery_cmd, &mut sc.wifi_cmd, &mut sc.addr_cmd] {
@@ -307,10 +313,121 @@ mod tests {
         let src = Sources {
             cpu_root: fixtures().join("cpu"),
             proc_stat: None,
-            proc_root: fixtures().join("proc"),
+            proc_root,
             meminfo: fixtures().join("meminfo"),
         };
         App::new(&cfg, src, sc, Box::new(Vec::new), GpuOpen::Absent)
+    }
+
+    /// A real `sleep` child of the test plus a scratch `/proc` that lists only it, so the
+    /// kill path runs end to end against a process nothing else owns. Both are cleaned up
+    /// (the child is killed, the directory removed) even when the test panics.
+    struct Victim {
+        child: std::process::Child,
+        root: PathBuf,
+    }
+
+    impl Victim {
+        fn new(name: &str) -> Victim {
+            let child = std::process::Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .unwrap();
+            let root =
+                std::env::temp_dir().join(format!("termtop-app-{}-{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            let v = Victim { child, root };
+            v.write_stat(777);
+            v
+        }
+        fn pid(&self) -> u32 {
+            self.child.id()
+        }
+        /// How the child ended; `None` if it is still running after 2 s.
+        fn exit(&mut self) -> Option<std::process::ExitStatus> {
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_secs(2) {
+                if let Some(s) = self.child.try_wait().unwrap() {
+                    return Some(s);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            None
+        }
+        fn write_stat(&self, start: u64) {
+            let d = self.root.join(self.pid().to_string());
+            fs::create_dir_all(&d).unwrap();
+            let line = format!(
+                "{} (sleep) S 1 1 0 0 -1 0 0 0 0 0 5 0 0 0 20 0 1 0 {start} 1000000 250 0\n",
+                self.pid()
+            );
+            fs::write(d.join("stat"), line).unwrap();
+        }
+    }
+
+    impl Drop for Victim {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn k_then_y_signals_the_selected_process_and_says_so() {
+        let mut v = Victim::new("kill-ok");
+        let mut a = app_on(v.root.clone());
+        let t = Instant::now();
+        a.on_tick(t);
+        assert_eq!(a.st.procs.len(), 1);
+        a.on_key(Key::Char('k'), t);
+        a.on_key(Key::Char('y'), t);
+        assert_eq!(
+            a.st.ui.status,
+            format!("sent SIGTERM to {} (sleep)", v.pid())
+        );
+        let status = v.exit().expect("the child is still running");
+        assert_eq!(status.signal(), Some(libc::SIGTERM), "{status:?}");
+        a.col.stop();
+    }
+
+    #[test]
+    fn capital_k_sends_sigkill() {
+        let mut v = Victim::new("kill-9");
+        let mut a = app_on(v.root.clone());
+        let t = Instant::now();
+        a.on_tick(t);
+        a.on_key(Key::Char('K'), t);
+        a.on_key(Key::Char('y'), t);
+        assert!(
+            a.st.ui.status.starts_with("sent SIGKILL to"),
+            "{}",
+            a.st.ui.status
+        );
+        let status = v.exit().expect("the child is still running");
+        assert_eq!(status.signal(), Some(libc::SIGKILL), "{status:?}");
+        a.col.stop();
+    }
+
+    #[test]
+    fn a_reused_pid_is_reported_and_nothing_is_signalled() {
+        let mut v = Victim::new("kill-reused");
+        let mut a = app_on(v.root.clone());
+        let t = Instant::now();
+        a.on_tick(t);
+        a.on_key(Key::Char('k'), t);
+        v.write_stat(778); // another process now owns this pid
+        a.on_key(Key::Char('y'), t);
+        assert!(
+            a.st.ui.status.contains("reused") && a.st.ui.status.contains("nothing signalled"),
+            "{}",
+            a.st.ui.status
+        );
+        assert!(
+            v.child.try_wait().unwrap().is_none(),
+            "the victim was signalled anyway"
+        );
+        a.col.stop();
     }
 
     fn known(a: &App) -> usize {
