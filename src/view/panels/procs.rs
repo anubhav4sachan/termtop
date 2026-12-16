@@ -269,6 +269,27 @@ mod tests {
     }
 
     #[test]
+    fn the_detail_line_takes_one_row_from_the_list_not_from_the_header() {
+        let mut st = demo::state();
+        st.procs = (1..=30)
+            .map(|i| demo::proc_named(i, &format!("p{i}"), Some(100.0 - i as f32)))
+            .collect();
+        st.ui.table.update(&st.procs);
+        let listed = |h| {
+            proc_panel(&st, 100, h)
+                .iter()
+                .filter(|l| l.contains(" p") && !l.contains("pid "))
+                .count()
+        };
+        // header + rows (+ detail): every row of the box is used, none is lost or doubled
+        assert_eq!(listed(7), 6);
+        assert_eq!(listed(8), 6, "the detail line costs one list row");
+        assert_eq!(listed(12), 10);
+        assert!(proc_panel(&st, 100, 8)[0].contains("PID"));
+        assert!(proc_panel(&st, 100, 8)[7].contains("pid "));
+    }
+
+    #[test]
     fn selection_stays_in_view() {
         let mut st = demo::state();
         st.procs = (1..=30)
