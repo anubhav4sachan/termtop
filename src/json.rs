@@ -354,6 +354,23 @@ mod tests {
     }
 
     #[test]
+    fn scan_flat_joins_a_surrogate_pair_into_one_character() {
+        // U+1F600 = D83D DE00; U+10000 = D800 DC00 and U+10FFFF = DBFF DFFF are the range ends
+        for (esc, want) in [
+            (r"\ud83d\ude00", "\u{1F600}"),
+            (r"\ud800\udc00", "\u{10000}"),
+            (r"\udbff\udfff", "\u{10FFFF}"),
+            (r"\uD83D\uDE00x", "\u{1F600}x"),
+        ] {
+            let v = scan_flat(&format!(r#"{{"s":"{esc}"}}"#));
+            assert_eq!(get(&v, "s"), &JsonVal::Str(want.into()), "{esc}");
+        }
+        // a high surrogate followed by something that is not a low one is not joined
+        let v = scan_flat(r#"{"s":"\ud83d\u0041"}"#);
+        assert_eq!(get(&v, "s"), &JsonVal::Str("\u{FFFD}A".into()));
+    }
+
+    #[test]
     fn scan_flat_lone_surrogate_becomes_replacement_char() {
         let v = scan_flat(r#"{"s":"\ud800x"}"#);
         assert_eq!(get(&v, "s"), &JsonVal::Str("\u{FFFD}x".into()));

@@ -444,6 +444,31 @@ mod tests {
     }
 
     #[test]
+    fn addresses_stop_at_done_and_at_an_error_message() {
+        let a = |ip: [u8; 4]| addr_msg(2, 24, 1, vec![attr(2, &ip)]);
+        let names = HashMap::new();
+        let ips = |b: &[u8]| -> Vec<IpAddr> {
+            parse_addrs(b, &names).into_iter().map(|x| x.ip).collect()
+        };
+        let ip = |o: [u8; 4]| IpAddr::V4(Ipv4Addr::from(o));
+        // an NLMSG_DONE ends the dump: what follows it is not ours
+        let mut buf = a([10, 0, 0, 1]);
+        buf.extend(done());
+        buf.extend(a([10, 0, 0, 2]));
+        assert_eq!(ips(&buf), vec![ip([10, 0, 0, 1])]);
+        // an NLMSG_ERROR (the kernel refusing the request) also ends it
+        let mut buf = a([10, 0, 0, 1]);
+        buf.extend(msg(2, &(-1i32).to_ne_bytes()));
+        buf.extend(a([10, 0, 0, 2]));
+        assert_eq!(ips(&buf), vec![ip([10, 0, 0, 1])]);
+        // the same for links
+        let mut buf = link_msg(1, 1, "eth0", vec![attr(23, &stats64(1, 2))]);
+        buf.extend(msg(2, &(-1i32).to_ne_bytes()));
+        buf.extend(link_msg(2, 1, "after", vec![attr(23, &stats64(1, 2))]));
+        assert_eq!(parse_links(&buf).len(), 1);
+    }
+
+    #[test]
     fn stats32_fallback_used_when_no_stats64() {
         let s32: Vec<u8> = [10u32, 20, 3000, 4000, 5, 6, 7, 8]
             .iter()
