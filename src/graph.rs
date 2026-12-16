@@ -160,6 +160,18 @@ mod tests {
     }
 
     #[test]
+    fn braille_partial_heights_fill_the_bottom_row_first() {
+        let up = "\u{2800}";
+        // 2 rows = 8 dots: a quarter is 2 dots (bottom row only), three quarters is 6
+        assert_eq!(braille(&[0.25, 0.25], 1, 2, 1.0), vec![up, "⣤"]);
+        assert_eq!(braille(&[0.75, 0.75], 1, 2, 1.0), vec!["⣤", "⣿"]);
+        // 3 rows: half is 6 of 12 dots, so the bottom row is full and the middle is half
+        assert_eq!(braille(&[0.5, 0.5], 1, 3, 1.0), vec![up, "⣤", "⣿"]);
+        // each column of the cell is drawn independently: left empty, right a quarter
+        assert_eq!(braille(&[0.0, 0.25], 1, 2, 1.0), vec![up, "⢠"]);
+    }
+
+    #[test]
     fn braille_clamps_and_survives_bad_values() {
         assert_eq!(braille(&[9.0, 9.0], 1, 1, 1.0), vec!["⣿"]); // over max clamps
         assert_eq!(braille(&[-5.0, f32::NAN], 1, 1, 1.0), vec!["\u{2800}"]);
