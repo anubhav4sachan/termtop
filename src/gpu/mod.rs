@@ -184,7 +184,7 @@ impl Gpu {
     }
 
     #[cfg(test)]
-    fn set_poll_timeout_ms(&mut self, ms: i32) {
+    pub(crate) fn set_poll_timeout_ms(&mut self, ms: i32) {
         self.poll_ms = ms;
     }
 
@@ -329,7 +329,7 @@ impl Drop for Gpu {
 }
 
 #[cfg(test)]
-mod mock;
+pub(crate) mod mock;
 
 #[cfg(test)]
 mod tests {

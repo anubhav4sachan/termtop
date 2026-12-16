@@ -231,31 +231,6 @@ mod tests {
     }
 
     #[test]
-    fn sampler_thread_not_blocked_by_slow_sensor() {
-        let (g, _l) = gpu(Mock::new());
-        let h = spawn_sampler(g, Duration::from_millis(30));
-        // a "sensors" thread stuck in a slow termux-* call must not matter
-        let slow = std::thread::spawn(|| std::thread::sleep(Duration::from_secs(3)));
-        let t = Instant::now();
-        let a = wait_for(|| h.latest(), Duration::from_secs(1))
-            .unwrap()
-            .ts_ns;
-        let b = wait_for(
-            || h.latest().filter(|s| s.ts_ns > a),
-            Duration::from_secs(1),
-        )
-        .unwrap()
-        .ts_ns;
-        assert!(b > a);
-        assert!(
-            t.elapsed() < Duration::from_secs(2),
-            "updates arrived while the other thread slept"
-        );
-        h.stop();
-        drop(slow); // detached: the point is that it never blocked us
-    }
-
-    #[test]
     fn hiding_the_panel_releases_the_reader_and_showing_it_reopens() {
         let (g, log) = gpu(Mock::new());
         let h = spawn_sampler(g, Duration::from_millis(10));

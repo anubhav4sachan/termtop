@@ -242,6 +242,148 @@ impl Collector {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::sensor_cfg;
+    use crate::gpu::mock::Mock;
+    use crate::gpu::open_at;
+    use std::path::PathBuf;
+
+    fn fixtures() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+    }
+
+    fn collector(cfg: &Config, gpu: GpuOpen, battery: &[&str]) -> (Collector, State) {
+        let mut sc = sensor_cfg(cfg);
+        sc.battery_cmd = battery.iter().map(|s| s.to_string()).collect();
+        sc.wifi_cmd = vec!["/nonexistent/sensor".into()];
+        sc.addr_cmd = vec!["/nonexistent/sensor".into()];
+        sc.use_netlink = false;
+        sc.svcs.clear();
+        let src = Sources {
+            cpu_root: fixtures().join("cpu"),
+            proc_stat: None,
+            proc_root: fixtures().join("proc"),
+            meminfo: fixtures().join("meminfo"),
+        };
+        Collector::new(cfg, src, sc, Box::new(Vec::new), gpu)
+    }
+
+    fn mock_gpu(m: Mock) -> GpuOpen {
+        let g = open_at(Box::new(m), "/dev/mali0");
+        assert!(matches!(g, GpuOpen::Ready(_)));
+        g
+    }
+
+    fn fast() -> Config {
+        Config {
+            interval: Duration::from_millis(30),
+            ..Config::default()
+        }
+    }
+
+    /// Ticks until `done(state)` or `within` has passed.
+    fn tick_until(
+        c: &mut Collector,
+        st: &mut State,
+        within: Duration,
+        done: impl Fn(&State) -> bool,
+    ) -> bool {
+        let t = Instant::now();
+        while t.elapsed() < within {
+            c.tick(Instant::now(), st);
+            if done(st) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        false
+    }
+
+    #[test]
+    fn live_gpu_samples_reach_the_state_and_its_history() {
+        let (mut c, mut st) = collector(&fast(), mock_gpu(Mock::new()), &["/nonexistent/sensor"]);
+        assert!(
+            matches!(st.gpu, GpuSnap::Live { sample: None, .. }),
+            "live, nothing sampled yet"
+        );
+        let ok = tick_until(&mut c, &mut st, Duration::from_secs(3), |s| {
+            matches!(
+                &s.gpu,
+                GpuSnap::Live {
+                    sample: Some(_),
+                    ..
+                }
+            ) && s.gpu_hist.iter().count() > 0
+        });
+        assert!(ok, "no GPU sample reached the state");
+        c.stop();
+    }
+
+    #[test]
+    fn a_failing_gpu_reader_shows_up_as_an_error_in_the_state() {
+        let mut m = Mock::new();
+        m.readable = false;
+        let GpuOpen::Ready(mut g) = open_at(Box::new(m), "/dev/mali0") else {
+            panic!("mock gpu did not open")
+        };
+        g.set_poll_timeout_ms(5);
+        let (mut c, mut st) = collector(&fast(), GpuOpen::Ready(g), &["/nonexistent/sensor"]);
+        let ok = tick_until(
+            &mut c,
+            &mut st,
+            Duration::from_secs(3),
+            |s| matches!(&s.gpu, GpuSnap::Error(m) if m.starts_with("counters unavailable")),
+        );
+        assert!(ok, "{:?}", st.gpu);
+        c.stop();
+    }
+
+    #[test]
+    fn without_live_counters_the_gpu_is_read_once_and_released() {
+        let m = Mock::new();
+        let log = m.log.clone();
+        let cfg = Config {
+            gpu: false,
+            ..fast()
+        };
+        let (mut c, st) = collector(&cfg, mock_gpu(m), &["/nonexistent/sensor"]);
+        assert!(matches!(st.gpu, GpuSnap::Info(_)));
+        assert!(c.gpu.is_none(), "no sampler thread without live counters");
+        assert_eq!(
+            crate::gpu::mock::calls(&log).last().map(String::as_str),
+            Some("close:dev"),
+            "the device is released right away"
+        );
+        c.stop();
+    }
+
+    #[test]
+    fn a_hung_sensor_never_delays_the_gpu_or_the_tick() {
+        // the battery command hangs for 3 s; the GPU thread and the tick must not care
+        let (mut c, mut st) = collector(&fast(), mock_gpu(Mock::new()), &["sleep", "3"]);
+        let t = Instant::now();
+        let mut longest = Duration::ZERO;
+        let ok = tick_until(&mut c, &mut st, Duration::from_secs(2), |s| {
+            s.gpu_hist.iter().count() >= 3
+        });
+        for _ in 0..3 {
+            let s = Instant::now();
+            c.tick(Instant::now(), &mut st);
+            longest = longest.max(s.elapsed());
+        }
+        assert!(ok, "GPU history did not grow while a sensor hung");
+        assert!(st.battery.is_none(), "the sensor is still hanging");
+        assert!(
+            longest < Duration::from_millis(500),
+            "a tick waited for the sensor: {longest:?}"
+        );
+        assert!(t.elapsed() < Duration::from_secs(2));
+        c.stop();
+    }
+}
+
 /// On-device cost per sampling phase: `cargo test --release --target <t> --no-run`, copy the
 /// test binary to the phone and run `./termtop-… bench_phases --ignored --nocapture`.
 #[cfg(test)]
