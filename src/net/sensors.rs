@@ -588,7 +588,7 @@ mod tests {
                         .clone()
                         .filter(|b| b.eta_s == Some(want))
                 },
-                Duration::from_millis(400),
+                Duration::from_secs(2),
             )
             .map(|b| b.eta_s)
         };

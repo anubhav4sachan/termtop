@@ -191,14 +191,16 @@ fn q_exits_and_restores_terminal() {
 }
 
 #[test]
-fn sighup_exits_quietly_and_restores() {
-    let mut t = Tui::start(&["--selftest-status", "--interval", "100ms"], &[]);
-    t.wait_for("first frame", |t| last(t).is_some());
-    t.signal(libc::SIGHUP);
-    let (code, err) = t.exit();
-    assert_eq!(code, Some(128 + libc::SIGHUP), "{err}");
-    assert_eq!(err, "", "a hang-up is not an error");
-    t.assert_restored();
+fn hangup_interrupt_and_terminate_exit_quietly_and_restore() {
+    for sig in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
+        let mut t = Tui::start(&["--selftest-status", "--interval", "100ms"], &[]);
+        t.wait_for("first frame", |t| last(t).is_some());
+        t.signal(sig);
+        let (code, err) = t.exit();
+        assert_eq!(code, Some(128 + sig), "signal {sig}: {err}");
+        assert_eq!(err, "", "signal {sig} is not an error");
+        t.assert_restored();
+    }
 }
 
 #[test]

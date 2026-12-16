@@ -361,8 +361,8 @@ mod tests {
 
     #[test]
     fn a_hung_sensor_never_delays_the_gpu_or_the_tick() {
-        // the battery command hangs for 3 s; the GPU thread and the tick must not care
-        let (mut c, mut st) = collector(&fast(), mock_gpu(Mock::new()), &["sleep", "3"]);
+        // the battery command hangs for 6 s; the GPU thread and the tick must not care
+        let (mut c, mut st) = collector(&fast(), mock_gpu(Mock::new()), &["sleep", "6"]);
         let t = Instant::now();
         let mut longest = Duration::ZERO;
         let ok = tick_until(&mut c, &mut st, Duration::from_secs(2), |s| {
@@ -379,7 +379,8 @@ mod tests {
             longest < Duration::from_millis(500),
             "a tick waited for the sensor: {longest:?}"
         );
-        assert!(t.elapsed() < Duration::from_secs(2));
+        // the 2 s wait plus three ticks stays well under the 6 s hang
+        assert!(t.elapsed() < Duration::from_secs(5));
         c.stop();
     }
 }

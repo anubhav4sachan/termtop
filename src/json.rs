@@ -377,6 +377,12 @@ mod tests {
     }
 
     #[test]
+    fn scan_flat_lone_low_surrogate_becomes_replacement_char() {
+        let v = scan_flat(r#"{"s":"\udc00x"}"#);
+        assert_eq!(get(&v, "s"), &JsonVal::Str("\u{FFFD}x".into()));
+    }
+
+    #[test]
     fn scan_flat_input_over_64k_is_truncated() {
         let mut s = String::from("{\"first\":1,");
         s.push_str(&format!("\"pad\":\"{}\",", "é".repeat(40_000))); // multibyte straddles the cap
