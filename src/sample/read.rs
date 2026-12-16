@@ -136,8 +136,8 @@ mod tests {
     use super::*;
     use std::fs;
 
-    fn tmp(name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("termtop-read-{}-{name}", std::process::id()))
+    fn tmp(name: &str) -> crate::testutil::TmpPath {
+        crate::testutil::TmpPath::new(&format!("read-{name}"))
     }
 
     /// Counts `read` calls so a test can say "one syscall per small file".
@@ -199,19 +199,16 @@ mod tests {
         assert_eq!(k.read_u64(), Some(250));
         fs::write(&p, "7\n").unwrap(); // shorter: nothing of the old content may remain
         assert_eq!(k.read_u64(), Some(7));
-        fs::remove_file(&p).unwrap();
     }
 
     #[test]
     fn kept_file_opens_late_and_keeps_trying_while_it_cannot() {
         let p = tmp("late");
-        let _ = fs::remove_file(&p);
         let mut k = Kept::new(&p);
         assert_eq!(k.read_u64(), None, "not there yet");
         assert_eq!(k.read_u64(), None);
         fs::write(&p, "5\n").unwrap();
         assert_eq!(k.read_u64(), Some(5), "an offline core coming back");
-        fs::remove_file(&p).unwrap();
     }
 
     #[test]
@@ -225,7 +222,6 @@ mod tests {
         let p = tmp("big");
         fs::write(&p, vec![b'a'; 200_000]).unwrap();
         let s = read_bounded(&p).unwrap();
-        fs::remove_file(&p).unwrap();
         assert_eq!(s.len(), 65_536);
     }
 
@@ -234,7 +230,6 @@ mod tests {
         let p = tmp("cap4k");
         fs::write(&p, vec![b'a'; 10_000]).unwrap();
         let s = read_bounded_max(&p, 4096).unwrap();
-        fs::remove_file(&p).unwrap();
         assert_eq!(s.len(), 4096);
     }
 
@@ -250,7 +245,7 @@ mod tests {
         assert!(read_into(&p, 4096, &mut buf));
         assert_eq!(buf, b"hi");
         assert_eq!(buf.capacity(), cap);
-        fs::remove_file(&p).unwrap();
+        fs::remove_file(&p).unwrap(); // gone: the read reports failure and empties the buffer
         assert!(!read_into(&p, 4096, &mut buf));
         assert!(buf.is_empty());
     }
@@ -262,6 +257,5 @@ mod tests {
         assert_eq!(read_u64(&p), Some(1_287_000));
         fs::write(&p, "not a number\n").unwrap();
         assert_eq!(read_u64(&p), None);
-        fs::remove_file(&p).unwrap();
     }
 }

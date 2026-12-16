@@ -15,6 +15,8 @@ mod panic;
 mod sample;
 mod snapshot;
 mod sys;
+#[cfg(test)]
+mod testutil;
 mod view;
 
 fn main() {

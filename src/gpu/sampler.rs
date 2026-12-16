@@ -307,8 +307,8 @@ mod tests {
 
     #[test]
     fn gpu_pids_uses_fd_links_only() {
-        let root = std::env::temp_dir().join(format!("termtop-gpupids-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::testutil::TmpPath::new("gpupids");
+        std::fs::create_dir_all(&root).unwrap();
         let mk = |pid: &str| {
             let fd = root.join(pid).join("fd");
             std::fs::create_dir_all(&fd).unwrap();
@@ -330,6 +330,5 @@ mod tests {
             "only the pids asked about are looked at"
         );
         assert!(gpu_pids(&root.join("missing"), ours).is_empty());
-        std::fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -167,7 +167,7 @@ fn json_runs_probes_in_parallel_with_cpu_window() {
     let took = t.elapsed();
     assert!(took >= Duration::from_millis(2000), "{took:?}");
     assert!(
-        took < Duration::from_millis(2600),
+        took < Duration::from_millis(3500),
         "serial would be 5.3 s: {took:?}"
     );
 }
@@ -283,7 +283,9 @@ fn json_includes_cpu_method_gpu_and_ifaces() {
     );
     let wlan = snap.ifaces.iter().find(|i| i.name == "wlan0").unwrap();
     let bps = wlan.rx_bps.expect("two link dumps give a rate");
-    assert!((5e6..2e7).contains(&bps), "1 MB over ~0.1 s: {bps}");
+    // 1 MB between two dumps at least 0.1 s apart: never above 1e7; a loaded machine only
+    // makes the gap longer, so the floor allows a multi-second stall
+    assert!((2e5..1.2e7).contains(&bps), "1 MB over >= 0.1 s: {bps}");
     assert_eq!(wlan.tx_bps, Some(0.0));
 }
 

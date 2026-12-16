@@ -289,7 +289,6 @@ impl Drop for Sensors {
 mod tests {
     use super::*;
     use std::net::TcpListener;
-    use std::path::PathBuf;
     use std::time::Instant;
 
     fn argv(v: &[&str]) -> Vec<String> {
@@ -322,8 +321,8 @@ mod tests {
         None
     }
 
-    fn tmp(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("termtop-sensors-{}-{name}", std::process::id()))
+    fn tmp(name: &str) -> crate::testutil::TmpPath {
+        crate::testutil::TmpPath::new(&format!("sensors-{name}"))
     }
 
     #[test]
@@ -360,7 +359,7 @@ mod tests {
     }
 
     #[test]
-    fn kick_wakes_thread_within_100ms() {
+    fn kick_wakes_the_thread_long_before_its_interval() {
         let f = tmp("kick");
         std::fs::write(&f, r#"{"percentage":50,"status":"DISCHARGING"}"#).unwrap();
         let mut c = cfg();
@@ -382,15 +381,15 @@ mod tests {
                     .clone()
                     .filter(|b| b.pct == Some(60))
             },
-            Duration::from_millis(100),
+            // the interval is an hour: anything near a second proves the kick woke it
+            Duration::from_secs(1),
         );
         assert!(
             got.is_some(),
-            "no fresh poll within 100 ms ({:?})",
+            "no fresh poll within 1 s of a kick ({:?})",
             t.elapsed()
         );
         s.stop();
-        let _ = std::fs::remove_file(&f);
     }
 
     #[test]
@@ -440,7 +439,6 @@ mod tests {
     fn failed_command_publishes_none_not_stale_or_zero() {
         // succeeds while the flag file is absent, fails once it exists
         let flag = tmp("stale-flag");
-        let _ = std::fs::remove_file(&flag);
         let mut c = cfg();
         c.battery_cmd = argv(&[
             "sh",
@@ -465,7 +463,6 @@ mod tests {
             "the old reading was kept after a failure"
         );
         s.stop();
-        let _ = std::fs::remove_file(&flag);
     }
 
     #[test]
@@ -516,31 +513,60 @@ mod tests {
         std::fs::read_to_string(f).map_or(0, |s| s.lines().count())
     }
 
+    /// Waits until the poll counters stop moving (an in-flight poll has finished).
+    fn settle(fb: &std::path::Path, fw: &std::path::Path) -> (usize, usize) {
+        let mut last = (runs(fb), runs(fw));
+        for _ in 0..50 {
+            std::thread::sleep(Duration::from_millis(100));
+            let now = (runs(fb), runs(fw));
+            if now == last {
+                break;
+            }
+            last = now;
+        }
+        last
+    }
+
     #[test]
-    fn paused_sensors_do_not_poll_and_resume_polls_at_once() {
+    fn paused_sensors_do_not_poll() {
         let (fb, fw) = (tmp("pause-b"), tmp("pause-w"));
         let mut c = cfg();
-        c.interval = Duration::from_millis(40);
+        c.interval = Duration::from_millis(40); // polls constantly unless paused
         c.battery_cmd = counting(&fb, r#"{"percentage":50,"status":"DISCHARGING"}"#);
         c.wifi_cmd = counting(&fw, r#"{"rssi":-55}"#);
         let (s, _sh) = Sensors::spawn(c);
         wait(|| (runs(&fb) >= 2).then_some(()), Duration::from_secs(2))
             .expect("polling before the pause");
         s.set_paused(true);
-        std::thread::sleep(Duration::from_millis(150)); // let any in-flight poll finish
-        let (b0, w0) = (runs(&fb), runs(&fw));
+        let before = settle(&fb, &fw);
         std::thread::sleep(Duration::from_millis(400));
-        assert_eq!((runs(&fb), runs(&fw)), (b0, w0), "polled while paused");
+        assert_eq!((runs(&fb), runs(&fw)), before, "polled while paused");
         s.set_paused(true); // idempotent
+        s.stop();
+    }
+
+    #[test]
+    fn resuming_polls_every_sensor_at_once_not_at_the_next_interval() {
+        let (fb, fw) = (tmp("resume-b"), tmp("resume-w"));
+        let mut c = cfg(); // an hour between polls: only the resume itself can cause another
+        c.battery_cmd = counting(&fb, r#"{"percentage":50,"status":"DISCHARGING"}"#);
+        c.wifi_cmd = counting(&fw, r#"{"rssi":-55}"#);
+        let (s, _sh) = Sensors::spawn(c);
+        wait(
+            || (runs(&fb) >= 1 && runs(&fw) >= 1).then_some(()),
+            Duration::from_secs(2),
+        )
+        .expect("the first poll");
+        s.set_paused(true);
+        let (b0, w0) = settle(&fb, &fw);
         s.set_paused(false);
         let t = Instant::now();
         wait(
             || (runs(&fb) > b0 && runs(&fw) > w0).then_some(()),
-            Duration::from_millis(150),
+            Duration::from_secs(2),
         )
-        .unwrap_or_else(|| panic!("no immediate poll on resume ({:?})", t.elapsed()));
+        .unwrap_or_else(|| panic!("no poll after resume ({:?})", t.elapsed()));
         s.stop();
-        let _ = (std::fs::remove_file(&fb), std::fs::remove_file(&fw));
     }
 
     #[test]
@@ -578,7 +604,6 @@ mod tests {
             "after resume the average restarts at the new reading"
         );
         s.stop();
-        let _ = std::fs::remove_file(&f);
     }
 
     #[test]
@@ -618,7 +643,6 @@ mod tests {
         s.stop();
         let n = runs(&f);
         assert!((1..=10).contains(&n), "{n} runs in 400 ms");
-        let _ = std::fs::remove_file(&f);
     }
 
     #[test]
@@ -642,6 +666,5 @@ mod tests {
         );
         assert!(again.is_some(), "the in-flight kick was absorbed");
         s.stop();
-        let _ = std::fs::remove_file(&f);
     }
 }

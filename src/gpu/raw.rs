@@ -258,11 +258,10 @@ mod tests {
     use std::io::Write;
     use std::os::fd::AsRawFd;
 
-    fn temp_map_file(bytes: &[u8]) -> (std::fs::File, std::path::PathBuf) {
+    fn temp_map_file(bytes: &[u8]) -> (std::fs::File, crate::testutil::TmpPath) {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let p = std::env::temp_dir().join(format!(
-            "termtop-gpu-raw-{}-{}",
-            std::process::id(),
+        let p = crate::testutil::TmpPath::new(&format!(
+            "gpu-raw-{}",
             N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let mut f = std::fs::OpenOptions::new()
@@ -281,14 +280,12 @@ mod tests {
         // two tests mapping same-sized files in parallel must not truncate each other's file
         let (_f1, p1) = temp_map_file(&[0u8; 8]);
         let (_f2, p2) = temp_map_file(&[0u8; 8]);
-        assert_ne!(p1, p2);
-        std::fs::remove_file(p1).unwrap();
-        std::fs::remove_file(p2).unwrap();
+        assert_ne!(*p1, *p2);
     }
 
     #[test]
     fn read_mapped_out_of_range_is_err_not_ub() {
-        let (f, p) = temp_map_file(&[7u8; 4096]);
+        let (f, _p) = temp_map_file(&[7u8; 4096]);
         let raw = Libc::new();
         let map = raw.mmap_ro(f.as_raw_fd(), 4096).unwrap();
         let mut d = [0u8; 16];
@@ -305,12 +302,11 @@ mod tests {
             "offset + len overflows"
         );
         raw.munmap(map);
-        std::fs::remove_file(p).unwrap();
     }
 
     #[test]
     fn munmap_consumes_the_handle_and_forgets_it() {
-        let (f, p) = temp_map_file(&[1u8; 4096]);
+        let (f, _p) = temp_map_file(&[1u8; 4096]);
         let raw = Libc::new();
         let map = raw.mmap_ro(f.as_raw_fd(), 4096).unwrap();
         let stale = MappedBuf::new(map.id(), 4096); // a forged copy of the handle
@@ -320,7 +316,6 @@ mod tests {
             raw.read_mapped(&stale, 0, &mut d).is_err(),
             "unmapped id must not be dereferenced"
         );
-        std::fs::remove_file(p).unwrap();
     }
 
     #[test]

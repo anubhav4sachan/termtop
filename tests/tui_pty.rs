@@ -328,10 +328,18 @@ fn pause_stops_sampling_but_keeps_input() {
 #[test]
 fn resume_resets_cpu_baseline_and_kicks_sensors() {
     // a fake battery tool that counts its runs; the sensor interval is far longer than the test
+    // removed again when the test ends, also when it panics
+    struct Dir(PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
     let dir = std::env::temp_dir().join(format!("termtop-pty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir); // a stale run with the same pid must not leak in
     std::fs::create_dir_all(&dir).unwrap();
+    let _guard = Dir(dir.clone());
     let runs: PathBuf = dir.join("runs");
-    let _ = std::fs::remove_file(&runs);
     let tool = dir.join("termux-battery-status");
     std::fs::write(&tool, format!("#!/bin/sh\necho x >> {}\n", runs.display())).unwrap();
     std::fs::set_permissions(&tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -396,5 +404,4 @@ fn resume_resets_cpu_baseline_and_kicks_sensors() {
     }
     t.send(b"q");
     assert_eq!(t.exit().0, Some(0));
-    let _ = std::fs::remove_dir_all(&dir);
 }
