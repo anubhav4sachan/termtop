@@ -462,6 +462,20 @@ mod tests {
     }
 
     #[test]
+    fn a_long_name_is_cut_to_exactly_the_cap_on_a_character_boundary() {
+        let exact = "a".repeat(NAME_MAX);
+        assert_eq!(parse_stat(&stat_line(1, &exact, 0, 0)).unwrap().name, exact);
+        let over = "a".repeat(NAME_MAX + 1);
+        assert_eq!(parse_stat(&stat_line(1, &over, 0, 0)).unwrap().name, exact);
+        // a 2-byte character straddling the cap is dropped whole, never split
+        let split = format!("{}é", "a".repeat(NAME_MAX - 1));
+        assert_eq!(
+            parse_stat(&stat_line(1, &split, 0, 0)).unwrap().name,
+            "a".repeat(NAME_MAX - 1)
+        );
+    }
+
+    #[test]
     fn parse_stat_comm_with_spaces_and_parens() {
         let s = fs::read_to_string(fixtures().join("6001/stat")).unwrap();
         let f = parse_stat(&s).unwrap();

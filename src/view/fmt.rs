@@ -218,6 +218,21 @@ mod tests {
     }
 
     #[test]
+    fn utc_offset_accepts_up_to_plus_1459_and_no_further() {
+        assert_eq!(parse_utc_offset("+1400"), Some(50_400)); // Kiritimati
+        assert_eq!(parse_utc_offset("+1459"), Some(14 * 3600 + 59 * 60));
+        assert_eq!(parse_utc_offset("+1500"), None);
+        assert_eq!(parse_utc_offset("-1400"), Some(-50_400));
+        assert_eq!(parse_utc_offset("-1500"), None);
+    }
+
+    #[test]
+    fn bytes_round_to_one_decimal_below_9_95_and_none_from_there() {
+        assert_eq!(bytes(10_188), "9.9K"); // 9.949K
+        assert_eq!(bytes(10_189), "10K"); // 9.950K would otherwise print as "10.0K"
+    }
+
+    #[test]
     fn utc_offset_parsing() {
         assert_eq!(parse_utc_offset("+0530\n"), Some(19_800));
         assert_eq!(parse_utc_offset("-0800"), Some(-28_800));

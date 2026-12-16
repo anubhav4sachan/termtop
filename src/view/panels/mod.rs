@@ -482,6 +482,19 @@ mod tests {
     }
 
     #[test]
+    fn the_colour_thresholds_switch_exactly_at_15_and_30_percent() {
+        let col = |pct| {
+            let mut st = bat("DISCHARGING", Some(false), pct);
+            st.color = true;
+            header(&st, 120, 1).remove(0)
+        };
+        assert!(col(14).contains("\x1b[1;31m▼"));
+        assert!(col(15).contains("\x1b[1;33m▼"));
+        assert!(col(29).contains("\x1b[1;33m▼"));
+        assert!(!col(30).contains("\x1b[1;3"));
+    }
+
+    #[test]
     fn header_shows_host_uptime_tailscale_battery() {
         let l = header(&demo::state(), 100, 1);
         assert_eq!(l.len(), 1);
