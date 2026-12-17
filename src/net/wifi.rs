@@ -126,11 +126,10 @@ pub fn parse_wifi(s: &str) -> Option<Wifi> {
 mod tests {
     use super::*;
     use std::net::IpAddr;
-    use std::path::Path;
 
     fn fixture(name: &str) -> String {
         std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
+            crate::testutil::manifest_dir()
                 .join("tests/fixtures")
                 .join(name),
         )

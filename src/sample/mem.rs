@@ -124,7 +124,7 @@ mod tests {
     #[test]
     fn disk_usage_falls_back_to_root() {
         let d = disk_usage("/definitely/not/a/path").expect("root fallback");
-        assert!(d.total >= d.avail && d.avail > 0);
+        assert!(d.total >= d.avail && d.total > 0);
         assert_eq!(d.total, disk_usage("/").unwrap().total);
     }
 

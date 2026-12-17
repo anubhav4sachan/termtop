@@ -295,7 +295,7 @@ mod tests {
     use std::os::unix::process::ExitStatusExt;
 
     fn fixtures() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+        crate::testutil::manifest_dir().join("tests/fixtures")
     }
 
     fn app() -> App {

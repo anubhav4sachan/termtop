@@ -424,7 +424,9 @@ mod tests {
     fn statvfs_root_total_gt_free() {
         let d = statvfs("/").expect("statvfs /");
         assert!(d.total >= d.avail && d.total >= d.used, "{d:?}");
-        assert!(d.avail > 0);
+        // `/` is a tiny read-only image on Android with nothing free; the temp dir has room
+        let t = statvfs(std::env::temp_dir().to_str().unwrap()).expect("statvfs tmp");
+        assert!(t.avail > 0, "{t:?}");
     }
 
     #[test]

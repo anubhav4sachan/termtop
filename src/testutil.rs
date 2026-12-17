@@ -3,6 +3,13 @@
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
+/// The repository root for fixtures. `TERMTOP_TEST_ROOT` overrides the compile-time path so a
+/// cross-compiled test binary can run on another machine (copy `tests/fixtures` there).
+pub fn manifest_dir() -> PathBuf {
+    std::env::var_os("TERMTOP_TEST_ROOT")
+        .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from)
+}
+
 /// A path under the temp directory that is cleared before use (a crashed earlier run with the
 /// same pid cannot leak into this one) and removed on drop, so a failing test cleans up too.
 pub struct TmpPath(PathBuf);

@@ -281,7 +281,7 @@ mod tests {
     use std::time::Duration;
 
     fn fixtures() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/proc")
+        crate::testutil::manifest_dir().join("tests/fixtures/proc")
     }
 
     /// A fresh scratch `/proc` for one test.

@@ -46,7 +46,7 @@ impl Tui {
         let (master, slave) = openpty();
         set_winsize(&master, 80, 24);
         let cooked = lflag(&master);
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_termtop"));
+        let mut cmd = Command::new(bin());
         cmd.args(args)
             .stdin(Stdio::from(slave.try_clone().unwrap()))
             .stdout(Stdio::from(slave.try_clone().unwrap()))
@@ -207,7 +207,7 @@ fn hangup_interrupt_and_terminate_exit_quietly_and_restore() {
 fn closed_stdout_exits_without_panic_text() {
     let (master, slave) = openpty();
     let mut child = KillOnDrop(
-        Command::new(env!("CARGO_BIN_EXE_termtop"))
+        Command::new(bin())
             .args(["--interval", "100ms"])
             .stdin(Stdio::from(slave))
             .stdout(Stdio::piped())
@@ -250,7 +250,7 @@ fn closed_stdout_exits_without_panic_text() {
 fn a_hung_up_terminal_exits_quietly() {
     let (master, slave) = openpty();
     let mut child = KillOnDrop(
-        Command::new(env!("CARGO_BIN_EXE_termtop"))
+        Command::new(bin())
             .args(["--interval", "100ms"])
             .stdin(Stdio::from(slave))
             .stdout(Stdio::null())
@@ -406,4 +406,9 @@ fn resume_resets_cpu_baseline_and_kicks_sensors() {
     }
     t.send(b"q");
     assert_eq!(t.exit().0, Some(0));
+}
+
+/// The binary under test; `TERMTOP_TEST_BIN` points a cross-compiled test at a copy elsewhere.
+fn bin() -> String {
+    std::env::var("TERMTOP_TEST_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_termtop").into())
 }

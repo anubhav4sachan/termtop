@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 fn termtop() -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_termtop"));
+    let mut c = Command::new(bin());
     // no termux tools on a dev machine or CI: those fields are null, which is also the point
     c.stdin(Stdio::null());
     c
@@ -140,4 +140,9 @@ fn the_interactive_ui_refuses_without_a_terminal() {
         o.stderr
     );
     assert!(o.stdout.is_empty(), "nothing is drawn to a pipe");
+}
+
+/// The binary under test; `TERMTOP_TEST_BIN` points a cross-compiled test at a copy elsewhere.
+fn bin() -> String {
+    std::env::var("TERMTOP_TEST_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_termtop").into())
 }

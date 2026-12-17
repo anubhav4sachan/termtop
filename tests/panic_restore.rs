@@ -20,7 +20,7 @@ fn panic_on_a_background_thread_restores_the_pty_once() {
 fn restores_once_under_pty(flag: &str) {
     let (master, slave) = openpty();
     let cooked = lflag(&master);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_termtop"))
+    let mut child = Command::new(bin())
         .arg(flag)
         .stdin(Stdio::from(slave.try_clone().unwrap()))
         .stdout(Stdio::from(slave.try_clone().unwrap()))
@@ -58,7 +58,7 @@ fn restores_once_under_pty(flag: &str) {
 
 #[test]
 fn panic_in_json_mode_writes_nothing_to_stdout() {
-    let o = Command::new(env!("CARGO_BIN_EXE_termtop"))
+    let o = Command::new(bin())
         .args(["--json", "--selftest-panic"])
         .stdin(Stdio::null())
         .output()
@@ -70,11 +70,16 @@ fn panic_in_json_mode_writes_nothing_to_stdout() {
 
 #[test]
 fn panic_on_a_background_thread_also_exits_2() {
-    let o = Command::new(env!("CARGO_BIN_EXE_termtop"))
+    let o = Command::new(bin())
         .args(["--json", "--selftest-panic-thread"])
         .stdin(Stdio::null())
         .output()
         .unwrap();
     assert_eq!(o.status.code(), Some(2));
     assert!(o.stdout.is_empty());
+}
+
+/// The binary under test; `TERMTOP_TEST_BIN` points a cross-compiled test at a copy elsewhere.
+fn bin() -> String {
+    std::env::var("TERMTOP_TEST_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_termtop").into())
 }

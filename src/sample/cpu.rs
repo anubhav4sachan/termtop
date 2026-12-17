@@ -390,7 +390,7 @@ mod tests {
 
     impl Tree {
         fn from_fixture() -> Tree {
-            let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cpu");
+            let src = crate::testutil::manifest_dir().join("tests/fixtures/cpu");
             let dst = std::env::temp_dir().join(format!(
                 "termtop-cpu-{}-{}",
                 std::process::id(),
@@ -837,7 +837,7 @@ mod tests {
     // ---- /proc/stat method --------------------------------------------
 
     fn stat_fixture() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/proc_stat_sample")
+        crate::testutil::manifest_dir().join("tests/fixtures/proc_stat_sample")
     }
 
     #[test]

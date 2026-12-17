@@ -251,7 +251,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn fixtures() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+        crate::testutil::manifest_dir().join("tests/fixtures")
     }
 
     fn collector(cfg: &Config, gpu: GpuOpen, battery: &[&str]) -> (Collector, State) {
