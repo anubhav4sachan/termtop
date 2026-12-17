@@ -396,8 +396,9 @@ mod tests {
                 std::process::id(),
                 COUNTER.fetch_add(1, Ordering::SeqCst)
             ));
-            copy_dir(&src, &dst);
-            Tree(dst)
+            let t = Tree(dst); // owned first, so a failed copy still cleans up
+            copy_dir(&src, &t.0);
+            t
         }
         fn empty() -> Tree {
             let dst = std::env::temp_dir().join(format!(
