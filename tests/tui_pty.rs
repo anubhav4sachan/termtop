@@ -56,6 +56,11 @@ impl Tui {
         }
         let child = cmd.spawn().unwrap();
         drop(slave);
+        Tui::attach(child, master, cooked)
+    }
+
+    /// Collects what an already spawned child writes to the pty.
+    fn attach(child: Child, master: OwnedFd, cooked: libc::tcflag_t) -> Tui {
         let out = Arc::new(Mutex::new(Vec::new()));
         let (sink, mut m) = (
             out.clone(),
@@ -192,7 +197,7 @@ fn q_exits_and_restores_terminal() {
 
 #[test]
 fn hangup_interrupt_and_terminate_exit_quietly_and_restore() {
-    for sig in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
+    for sig in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM, libc::SIGQUIT] {
         let mut t = Tui::start(&["--selftest-status", "--interval", "100ms"], &[]);
         t.wait_for("first frame", |t| last(t).is_some());
         t.signal(sig);
@@ -425,7 +430,10 @@ fn quitting_kills_a_hung_sensor_command() {
     let script = dir.join("termux-battery-status");
     std::fs::write(
         &script,
-        format!("#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n", pidfile.display()),
+        format!(
+            "#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n",
+            pidfile.display()
+        ),
     )
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -448,4 +456,46 @@ fn quitting_kills_a_hung_sensor_command() {
     }
     let _ = std::fs::remove_dir_all(&dir);
     assert!(gone(), "sleep {} outlived termtop", pid.trim());
+}
+
+/// Ctrl-Z (SIGTSTP) hands the shell a normal terminal; `fg` (SIGCONT) brings the screen back.
+#[test]
+fn suspend_restores_the_terminal_and_resume_takes_it_back() {
+    use std::os::unix::process::CommandExt;
+    let (master, slave) = openpty();
+    set_winsize(&master, 80, 24);
+    let cooked = lflag(&master);
+    // its own group under a parent in the same session: not orphaned, so the kernel stops it
+    let child = Command::new(bin())
+        .args(["--selftest-status", "--interval", "100ms"])
+        .stdin(Stdio::from(slave.try_clone().unwrap()))
+        .stdout(Stdio::from(slave.try_clone().unwrap()))
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    drop(slave);
+    let mut t = Tui::attach(child, master, cooked);
+    t.wait_for("first frame", |t| last(t).is_some());
+    let pid = t.child.id() as i32;
+    t.signal(libc::SIGTSTP);
+    let start = Instant::now();
+    let mut status = 0;
+    // SAFETY: waitpid writes one int; WNOHANG so a child that never stops cannot hang us.
+    while unsafe { libc::waitpid(pid, &mut status, libc::WUNTRACED | libc::WNOHANG) } == 0 {
+        assert!(start.elapsed() < Duration::from_secs(8), "never stopped");
+        sleep(Duration::from_millis(20));
+    }
+    assert!(libc::WIFSTOPPED(status), "{status:#x}");
+    sleep(Duration::from_millis(100));
+    t.assert_restored();
+    let before = t.screen().len();
+    t.signal(libc::SIGCONT);
+    t.wait_for("the screen to come back", |t| {
+        let new = t.screen()[before..].to_vec();
+        count(&new, b"\x1b[?1049h") >= 1 && !headers(&new).is_empty()
+    });
+    assert_ne!(lflag(&t.master), cooked, "raw again");
+    t.send(b"q");
+    assert_eq!(t.exit().0, Some(0));
 }

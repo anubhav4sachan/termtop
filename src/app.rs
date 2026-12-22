@@ -130,6 +130,14 @@ impl App {
         out::write_all(&mut io::stdout(), &self.buf)
     }
 
+    /// Takes the terminal back after a stop: raw mode, alternate screen, full repaint.
+    fn resume_screen(&mut self) -> io::Result<()> {
+        sys::rearm_terminal()?;
+        io::Write::write_all(&mut io::stdout(), ENTER)?;
+        self.clear = true;
+        Ok(())
+    }
+
     /// Runs until the user quits, stdin or stdout goes away, or a terminating signal arrives.
     fn run_loop(&mut self, sig_fd: RawFd) -> i32 {
         let mut keys = KeyState::default();
@@ -159,6 +167,20 @@ impl App {
                     Signals::Resize => {
                         dirty = true;
                         self.clear = true;
+                    }
+                    Signals::Suspend => {
+                        sys::suspend();
+                        // also here: a discarded stop sends no SIGCONT
+                        if let Err(e) = self.resume_screen() {
+                            return fail("resume", &e);
+                        }
+                        dirty = true;
+                    }
+                    Signals::Continued => {
+                        if let Err(e) = self.resume_screen() {
+                            return fail("resume", &e);
+                        }
+                        dirty = true;
                     }
                     Signals::None => {}
                 }
@@ -239,10 +261,13 @@ fn fail(what: &str, e: &io::Error) -> i32 {
 enum Signals {
     None,
     Resize,
+    Continued,
+    Suspend,
     Exit(i32),
 }
 
-/// Empties the self-pipe. A terminating signal wins over a resize.
+/// Empties the self-pipe. A terminating signal wins over a stop, a stop over a continue or a
+/// resize (both of which repaint).
 fn drain_signals(fd: RawFd) -> Signals {
     let mut out = Signals::None;
     let mut b = [0u8; 32];
@@ -254,6 +279,12 @@ fn drain_signals(fd: RawFd) -> Signals {
                         out = Signals::Resize;
                     }
                 }
+                libc::SIGCONT => {
+                    if matches!(out, Signals::None | Signals::Resize) {
+                        out = Signals::Continued;
+                    }
+                }
+                libc::SIGTSTP => out = Signals::Suspend,
                 sig => return Signals::Exit(SIGNAL_EXIT_BASE + sig),
             }
         }

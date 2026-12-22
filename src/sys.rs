@@ -123,15 +123,64 @@ impl RawMode {
         if unsafe { libc::tcgetattr(fd, &mut saved) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        let mut raw = saved;
-        raw.c_lflag &= !(libc::ECHO | libc::ICANON | libc::IEXTEN);
-        raw.c_iflag &= !(libc::IXON | libc::ICRNL);
-        raw.c_cc[libc::VMIN] = 1;
-        raw.c_cc[libc::VTIME] = 0;
-        if unsafe { libc::tcsetattr(fd, libc::TCSAFLUSH, &raw) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
+        apply_raw(fd, saved)?;
         Ok(RawMode { fd, saved, global })
+    }
+}
+
+fn apply_raw(fd: RawFd, mut raw: libc::termios) -> io::Result<()> {
+    raw.c_lflag &= !(libc::ECHO | libc::ICANON | libc::IEXTEN);
+    raw.c_iflag &= !(libc::IXON | libc::ICRNL);
+    raw.c_cc[libc::VMIN] = 1;
+    raw.c_cc[libc::VTIME] = 0;
+    // SAFETY: `raw` is a termios obtained from tcgetattr with flags changed.
+    if unsafe { libc::tcsetattr(fd, libc::TCSAFLUSH, &raw) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Raw mode on stdin again after a stop (the shell put the terminal back to normal meanwhile)
+/// and re-arms `restore_terminal()`. A no-op before `RawMode::enter()`.
+pub fn rearm_terminal() -> io::Result<()> {
+    let saved = *SAVED_STDIN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(t) = saved {
+        apply_raw(libc::STDIN_FILENO, t)?;
+        RAW_ENTERED.store(true, Ordering::SeqCst);
+    }
+    Ok(())
+}
+
+/// Ctrl-Z: restores the terminal and stops this process; returns once it is continued. Where
+/// the kernel discards the stop (no job control to continue us) it returns at once.
+pub fn suspend() {
+    restore_terminal();
+    // SAFETY: SIG_DFL is a valid disposition and raise takes a plain signal number.
+    unsafe {
+        libc::signal(libc::SIGTSTP, libc::SIG_DFL);
+        libc::raise(libc::SIGTSTP);
+    }
+    handle(libc::SIGTSTP);
+}
+
+/// Routes `sig` to the self-pipe.
+fn handle(sig: libc::c_int) {
+    // SAFETY: zeroed sigaction + a handler that only calls async-signal-safe functions.
+    unsafe {
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        sa.sa_flags = libc::SA_RESTART;
+        libc::sigemptyset(&mut sa.sa_mask);
+        libc::sigaction(sig, &sa, std::ptr::null_mut());
+    }
+}
+
+/// Whether whoever started us ignores `sig` (a shell without job control ignores SIGTSTP).
+fn ignored(sig: libc::c_int) -> bool {
+    // SAFETY: a null new action only reads the current one into `old`.
+    unsafe {
+        let mut old: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(sig, std::ptr::null(), &mut old) == 0 && old.sa_sigaction == libc::SIG_IGN
     }
 }
 
@@ -187,7 +236,7 @@ extern "C" fn on_signal(sig: libc::c_int) {
     }
 }
 
-/// Installs handlers for SIGWINCH/SIGTERM/SIGHUP/SIGINT that write the signal number as
+/// Installs handlers for SIGWINCH/SIGTERM/SIGHUP/SIGINT/SIGQUIT/SIGTSTP/SIGCONT that write the signal number as
 /// one byte to a non-blocking self-pipe, and returns the pipe's read end. Idempotent.
 pub fn install_signals() -> RawFd {
     *SIG_READ_FD.get_or_init(|| {
@@ -196,15 +245,18 @@ pub fn install_signals() -> RawFd {
         let r = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) };
         assert_eq!(r, 0, "pipe2 failed: {}", io::Error::last_os_error());
         SIG_WRITE_FD.store(fds[1], Ordering::SeqCst);
-        for sig in [libc::SIGWINCH, libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
-            // SAFETY: zeroed sigaction + a handler that only calls async-signal-safe functions.
-            unsafe {
-                let mut sa: libc::sigaction = std::mem::zeroed();
-                sa.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
-                sa.sa_flags = libc::SA_RESTART;
-                libc::sigemptyset(&mut sa.sa_mask);
-                libc::sigaction(sig, &sa, std::ptr::null_mut());
-            }
+        for sig in [
+            libc::SIGWINCH,
+            libc::SIGTERM,
+            libc::SIGHUP,
+            libc::SIGINT,
+            libc::SIGQUIT,
+            libc::SIGCONT,
+        ] {
+            handle(sig);
+        }
+        if !ignored(libc::SIGTSTP) {
+            handle(libc::SIGTSTP);
         }
         fds[0]
     })
