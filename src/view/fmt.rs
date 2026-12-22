@@ -90,17 +90,15 @@ pub fn parse_utc_offset(s: &str) -> Option<i64> {
     (h <= 14 && m < 60).then_some(sign * (h * 3600 + m * 60))
 }
 
-/// UTC offset to use for the clock. The C library's answer is trusted unless it is 0 on a
-/// system that clearly has a zone configured (`TZ` set or `/etc/localtime` present: then 0 is
-/// real). Only a static musl binary on Android (no zone database, `TZ` unset) asks
-/// `date +%z`, once; a genuine UTC+0 machine never forks.
+/// UTC offset to use for the clock. The C library's answer is trusted unless it is 0 and there
+/// is no `/etc/localtime`: a static musl binary on Android has no zone database, so it says 0
+/// whether `TZ` is unset or names a zone. Then `date +%z` is asked, once.
 pub fn resolve_utc_offset(
     libc_offset: i64,
-    tz_set: bool,
     localtime_exists: bool,
     date_z: impl FnOnce() -> Option<String>,
 ) -> i64 {
-    if libc_offset != 0 || tz_set || localtime_exists {
+    if libc_offset != 0 || localtime_exists {
         return libc_offset;
     }
     date_z().and_then(|s| parse_utc_offset(&s)).unwrap_or(0)
@@ -233,6 +231,15 @@ mod tests {
     }
 
     #[test]
+    fn a_tz_name_the_library_cannot_load_still_asks_date() {
+        // Termux with TZ=Asia/Kolkata: static musl reads no Android zone database and says 0
+        assert_eq!(
+            resolve_utc_offset(0, false, || Some("+0530".into())),
+            19_800
+        );
+    }
+
+    #[test]
     fn utc_offset_parsing() {
         assert_eq!(parse_utc_offset("+0530\n"), Some(19_800));
         assert_eq!(parse_utc_offset("-0800"), Some(-28_800));
@@ -254,25 +261,17 @@ mod tests {
     #[test]
     fn date_is_only_run_when_nothing_says_the_zone_is_utc() {
         let boom = || -> Option<String> { panic!("must not fork date") };
-        assert_eq!(resolve_utc_offset(19_800, false, false, boom), 19_800);
+        assert_eq!(resolve_utc_offset(19_800, false, boom), 19_800);
         assert_eq!(
-            resolve_utc_offset(0, true, false, boom),
-            0,
-            "TZ is set: UTC is real"
-        );
-        assert_eq!(
-            resolve_utc_offset(0, false, true, boom),
+            resolve_utc_offset(0, true, boom),
             0,
             "/etc/localtime exists"
         );
         assert_eq!(
-            resolve_utc_offset(0, false, false, || Some("+0530".into())),
+            resolve_utc_offset(0, false, || Some("+0530".into())),
             19_800
         );
-        assert_eq!(resolve_utc_offset(0, false, false, || None), 0);
-        assert_eq!(
-            resolve_utc_offset(0, false, false, || Some("garbage".into())),
-            0
-        );
+        assert_eq!(resolve_utc_offset(0, false, || None), 0);
+        assert_eq!(resolve_utc_offset(0, false, || Some("garbage".into())), 0);
     }
 }

@@ -55,7 +55,6 @@ pub fn netlink_links() -> LinkSource {
 fn utc_offset() -> i64 {
     resolve_utc_offset(
         sys::local_utc_offset_s(),
-        std::env::var_os("TZ").is_some(),
         std::path::Path::new("/etc/localtime").exists(),
         || {
             run_cmd(&["date", "+%z"], Duration::from_secs(2))
