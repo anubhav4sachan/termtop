@@ -845,4 +845,32 @@ mod tests {
         assert!(visible_width(&f) <= room, "{f:?}");
         assert!(f.starts_with("filter: ") && f.ends_with("-END_"), "{f:?}");
     }
+
+    #[test]
+    fn heat_turns_yellow_at_50_and_red_at_80() {
+        assert_eq!([49.9, 50.0, 79.9, 80.0].map(heat), ["32", "33", "33", "31"]);
+    }
+
+    #[test]
+    fn a_half_full_bar_fills_half_its_cells() {
+        let full = |pct| bar(&demo::state(), pct, 4).matches('█').count();
+        assert_eq!([full(0.0), full(50.0), full(100.0)], [0, 2, 4]);
+    }
+
+    #[test]
+    fn a_border_is_titled_from_5_inner_columns_and_plain_without_a_title() {
+        let top = |title, w| boxed(title, None, &[], w, 2).remove(0);
+        assert_eq!(top("AB", 6), "┌────┐");
+        assert_ne!(top("AB", 7), "┌─────┐");
+        assert_eq!(top("", 20), format!("┌{}┐", "─".repeat(18)));
+    }
+
+    #[test]
+    fn text_that_fits_exactly_is_kept_whole() {
+        assert_eq!(fit_hints("ab  cd", 6), "ab  cd");
+        assert_eq!(fit_hints("ab  cd", 5), "ab");
+        let parts = ["ab".to_string(), "cd".to_string()];
+        assert_eq!(join_fitting(&parts, " ", 5), "ab cd");
+        assert_eq!(join_fitting(&parts, " ", 4), "ab");
+    }
 }

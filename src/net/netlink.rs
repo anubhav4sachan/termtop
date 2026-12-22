@@ -609,4 +609,13 @@ mod tests {
         buf.extend(addr_msg(17, 0, 1, vec![attr(1, &[1, 2, 3, 4])])); // unknown family
         assert!(parse_addrs(&buf, &HashMap::new()).is_empty());
     }
+
+    #[test]
+    fn only_link_messages_become_interfaces() {
+        let s64 = attr(IFLA_STATS64, &[0u8; 64]);
+        let mut buf = link_msg(1, 1, "eth9", vec![s64]);
+        assert_eq!(parse_links(&buf).len(), 1);
+        buf[4..6].copy_from_slice(&99u16.to_ne_bytes()); // same body, another message type
+        assert!(parse_links(&buf).is_empty());
+    }
 }

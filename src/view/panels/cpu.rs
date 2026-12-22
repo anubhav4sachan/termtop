@@ -352,4 +352,55 @@ mod tests {
             assert!(line.contains("total"), "width {w}: {line:?}");
         }
     }
+
+    #[test]
+    fn clock_switches_to_gigahertz_at_exactly_one() {
+        assert_eq!(
+            [ghz(999_999), ghz(1_000_000)],
+            ["999M".to_string(), "1.0G".into()]
+        );
+    }
+
+    #[test]
+    fn a_narrow_core_row_uses_the_whole_width() {
+        let l = cpu_panel(&demo::state(), 20, 9);
+        assert_eq!(visible_width(l[0].trim_end()), 20, "{:?}", l[0]);
+    }
+
+    #[test]
+    fn a_narrow_summary_keeps_both_clocks_and_gives_up_the_maxima_first() {
+        let st = demo::state();
+        let last = |w| cpu_panel(&st, w, 9).pop().unwrap();
+        let wide = last(59);
+        let full = wide.split("  (cpuidle").next().unwrap().trim_end();
+        let exact = last(visible_width(full));
+        assert!(
+            exact.contains("little 1.2G/2.0G  big 2.0G/2.0G"),
+            "{exact:?}"
+        );
+        let narrow = last(visible_width(full) - 1);
+        assert!(narrow.contains("little 1.2G  big 2.0G"), "{narrow:?}");
+    }
+
+    #[test]
+    fn the_history_appears_once_six_columns_are_free_and_fills_up_to_24() {
+        let mut st = demo::state();
+        st.cpu_hist.push(50.0);
+        let (mut with, mut without) = (0, 0);
+        for w in 60..120 {
+            let line = cpu_panel(&st, w, 9).pop().unwrap();
+            let spark = |c| ('▁'..='█').contains(&c);
+            let text = line.split(spark).next().unwrap().trim_end();
+            let room = w.saturating_sub(visible_width(text) + 2);
+            assert_eq!(line.contains(spark), room >= 6, "width {w}: {line:?}");
+            if room >= 6 {
+                with += 1;
+                let want = visible_width(text) + 2 + room.min(24);
+                assert_eq!(visible_width(line.trim_end()), want, "width {w}: {line:?}");
+            } else {
+                without += 1;
+            }
+        }
+        assert!(with > 0 && without > 0, "both sides of the limit were seen");
+    }
 }

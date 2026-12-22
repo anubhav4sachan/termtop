@@ -604,4 +604,23 @@ mod tests {
             "a chosen process is followed by pid"
         );
     }
+
+    #[test]
+    fn a_csi_late_in_the_buffer_is_still_read_whole() {
+        // the length limit counts from the escape, not from the start of the read
+        let mut bytes = vec![b'a'; 20];
+        bytes.extend_from_slice(b"\x1b[1;5A");
+        let got = keys(&bytes);
+        assert_eq!(got.len(), 21, "{got:?}");
+        assert_eq!(got.last(), Some(&Key::Up));
+    }
+
+    #[test]
+    fn an_unfinished_sequence_is_dropped_when_the_grace_runs_out() {
+        let mut state = KeyState::default();
+        assert!(parse_keys(b"\x1b[1", &mut state).is_empty());
+        assert!(state.has_pending());
+        assert!(parse_keys(&[], &mut state).is_empty());
+        assert!(!state.has_pending());
+    }
 }

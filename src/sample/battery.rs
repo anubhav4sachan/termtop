@@ -444,4 +444,22 @@ mod tests {
         let b = eta(&json("DISCHARGING", 50, 3_000_000, -50_000, 3));
         assert_eq!(b.eta_s, Some(60 * 3600));
     }
+
+    #[test]
+    fn range_limits_are_inclusive() {
+        let r =
+            |pct: &str, temp: &str| raw(&format!(r#"{{"percentage":{pct},"temperature":{temp}}}"#));
+        assert_eq!(
+            (r("0", "200").pct, r("0", "200").temp_c),
+            (Some(0), Some(200.0))
+        );
+        assert_eq!(
+            (r("100", "-200").pct, r("100", "-200").temp_c),
+            (Some(100), Some(-200.0))
+        );
+        assert_eq!(
+            (r("101", "200.5").pct, r("101", "200.5").temp_c),
+            (None, None)
+        );
+    }
 }

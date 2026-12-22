@@ -361,4 +361,11 @@ mod tests {
             "lo alone is still shown"
         );
     }
+
+    #[test]
+    fn load_has_no_percentage_until_the_cores_are_known() {
+        let mut st = State::new();
+        st.load = Some([2.0, 2.0, 2.0]);
+        assert_eq!(st.load_pct(), None);
+    }
 }

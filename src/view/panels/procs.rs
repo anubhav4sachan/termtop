@@ -314,4 +314,12 @@ mod tests {
         let l = proc_panel(&st, 80, 6).join("");
         assert!(!l.contains('\x1b'), "{l:?}");
     }
+
+    #[test]
+    fn a_column_is_dropped_only_when_the_name_would_get_too_narrow() {
+        let all = columns(1000);
+        let used = 1 + all.iter().map(|c| c.width() + 1).sum::<usize>();
+        assert_eq!(columns(used + NAME_MIN).len(), all.len());
+        assert_eq!(columns(used + NAME_MIN - 1).len(), all.len() - 1);
+    }
 }

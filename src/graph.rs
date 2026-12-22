@@ -199,4 +199,18 @@ mod tests {
         assert_eq!(sparkline(&[1.0, f32::NAN], 2, 1.0), "█▁");
         assert_eq!(sparkline(&[1.0], 1, 0.0), "▁");
     }
+
+    #[test]
+    fn unknown_or_meaningless_values_draw_nothing() {
+        for (v, max) in [
+            (f32::NAN, 100.0),
+            (50.0, f32::NAN),
+            (50.0, 0.0),
+            (0.0, 100.0),
+            (-1.0, 100.0),
+        ] {
+            assert_eq!(fraction(v, max), 0.0, "{v} of {max}");
+        }
+        assert_eq!(fraction(50.0, 100.0), 0.5);
+    }
 }

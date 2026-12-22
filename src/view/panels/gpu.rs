@@ -143,4 +143,23 @@ mod tests {
         st.gpu = GpuSnap::Error("counters unavailable (errno 22)".into());
         assert!(gpu_panel(&st, 60, 2)[0].contains("errno 22"));
     }
+
+    #[test]
+    fn the_utilisation_history_appears_once_six_columns_are_free() {
+        let mut st = demo::state();
+        st.gpu_live = true;
+        st.gpu = GpuSnap::Live {
+            info: match demo::state().gpu {
+                GpuSnap::Info(i) => i,
+                _ => panic!("demo has a static GPU"),
+            },
+            sample: None,
+        };
+        st.gpu_hist.push(50.0);
+        let first = |w| gpu_panel(&st, w, 2).remove(0);
+        let text = "util  n/a";
+        let spark = |c| ('▁'..='█').contains(&c);
+        assert!(!first(text.len() + 2 + 5).contains(spark));
+        assert!(first(text.len() + 2 + 6).contains(spark));
+    }
 }

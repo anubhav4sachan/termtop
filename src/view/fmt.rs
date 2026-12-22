@@ -274,4 +274,10 @@ mod tests {
         assert_eq!(resolve_utc_offset(0, false, || None), 0);
         assert_eq!(resolve_utc_offset(0, false, || Some("garbage".into())), 0);
     }
+
+    #[test]
+    fn a_short_utc_offset_is_rejected() {
+        assert_eq!(parse_utc_offset("+053"), None);
+        assert_eq!(parse_utc_offset("+05a0"), None);
+    }
 }

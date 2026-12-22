@@ -439,4 +439,10 @@ mod tests {
         }
         assert!(parse(&["--name=x"]).is_ok(), "value flags still take =");
     }
+
+    #[test]
+    fn nothing_is_switched_on_by_default() {
+        let c = Config::default();
+        assert!(!c.help && !c.version && !c.once && !c.json && !c.selftest_status);
+    }
 }

@@ -213,4 +213,14 @@ mod tests {
         st.ifaces.clear();
         assert_eq!(net_panel(&st, 40, 2)[0], "no network interface");
     }
+
+    #[test]
+    fn only_a_vpn_interface_with_tailscale_up_says_so() {
+        let mut st = demo::state();
+        let says = |st: &State, name| status_line(st, name, 80).contains("ts:up");
+        assert!(says(&st, "tun0") && says(&st, "tailscale0"));
+        assert!(!says(&st, "wlan0"));
+        st.tailscale = Some(false);
+        assert!(!says(&st, "tun0") && !says(&st, "tailscale0"));
+    }
 }

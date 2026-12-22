@@ -482,4 +482,10 @@ mod tests {
         j.arr_end();
         assert_eq!(j.finish(), "[0,0,-1.5]");
     }
+
+    #[test]
+    fn scan_flat_needs_an_opening_brace() {
+        assert!(scan_flat("\"a\":1}").is_empty());
+        assert!(scan_flat("[\"a\":1]").is_empty());
+    }
 }

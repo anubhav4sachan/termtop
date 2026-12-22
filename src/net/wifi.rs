@@ -227,4 +227,11 @@ mod tests {
         let w = parse_wifi(r#"{"rssi":5,"frequency_mhz":1234}"#).unwrap();
         assert_eq!((w.rssi_dbm, w.band), (None, None));
     }
+
+    #[test]
+    fn a_line_needs_both_an_index_and_an_address_family() {
+        assert!(parse_ip_addr("7 tun0 inet 10.0.0.1/24").is_empty());
+        assert!(parse_ip_addr("7: tun0 link/none 10.0.0.1/24").is_empty());
+        assert_eq!(parse_ip_addr("7: tun0 inet 10.0.0.1/24").len(), 1);
+    }
 }

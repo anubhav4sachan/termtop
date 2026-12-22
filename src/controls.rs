@@ -425,4 +425,16 @@ mod tests {
         );
         assert!(matches!(ui.mode, Mode::Normal));
     }
+
+    #[test]
+    fn a_typed_confirmation_stops_growing_at_the_filter_limit() {
+        let procs = [p(40, "sshd-session")];
+        let mut ui = Ui::new();
+        feed(&mut ui, &procs, &[Key::Char('k')]);
+        feed(&mut ui, &procs, &vec![Key::Char('x'); FILTER_MAX + 5]);
+        let Mode::Kill(k) = &ui.mode else {
+            panic!("no prompt")
+        };
+        assert_eq!(k.typed.len(), FILTER_MAX);
+    }
 }

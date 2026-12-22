@@ -205,4 +205,14 @@ mod tests {
             "{r:?}"
         );
     }
+
+    #[test]
+    fn service_name_and_count_limits_are_inclusive() {
+        let name = "a".repeat(MAX_NAME);
+        assert!(parse_svcs(&format!("{name}:1")).is_ok());
+        assert!(parse_svcs(&format!("{name}a:1")).is_err());
+        let list = |n| vec!["s:1"; n].join(",");
+        assert_eq!(parse_svcs(&list(MAX_SVCS)).unwrap().len(), MAX_SVCS);
+        assert!(parse_svcs(&list(MAX_SVCS + 1)).is_err());
+    }
 }
