@@ -873,4 +873,21 @@ mod tests {
         assert_eq!(join_fitting(&parts, " ", 5), "ab cd");
         assert_eq!(join_fitting(&parts, " ", 4), "ab");
     }
+
+    #[test]
+    fn the_wifi_name_is_never_drawn() {
+        let mut st = demo::state();
+        let w = st.wifi.as_mut().expect("demo has wifi");
+        w.ssid = Some("SecretNet".into());
+        w.bssid = Some("aa:bb:cc:dd:ee:ff".into());
+        for (cols, rows) in [(40, 30), (80, 30), (160, 50)] {
+            let mut out = Vec::new();
+            frame(&st, cols, rows, &mut out);
+            let text = String::from_utf8_lossy(&out);
+            assert!(
+                !text.contains("SecretNet") && !text.contains("aa:bb"),
+                "{cols}"
+            );
+        }
+    }
 }

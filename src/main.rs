@@ -2,6 +2,8 @@ mod app;
 mod cli;
 mod collect;
 mod controls;
+#[cfg(test)]
+mod fuzz;
 mod gpu;
 mod graph;
 mod input;

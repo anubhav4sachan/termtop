@@ -8,6 +8,10 @@ permissions:
   contents: read
 
 jobs:
+  # TEM and the other gates: nothing is published unless they pass
+  quality:
+    uses: ./.github/workflows/quality.yml
+
   build:
     runs-on: ubuntu-latest
     steps:
@@ -33,7 +37,7 @@ jobs:
           path: dist/
 
   publish:
-    needs: build
+    needs: [build, quality]
     runs-on: ubuntu-latest
     permissions:
       contents: write

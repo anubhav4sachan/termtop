@@ -29,6 +29,7 @@ pub struct SysInfo {
 pub fn sysinfo() -> Option<SysInfo> {
     // SAFETY: zeroed sysinfo is a valid out-parameter; the kernel fills it.
     let mut si: libc::sysinfo = unsafe { std::mem::zeroed() };
+    // SAFETY: `si` is a valid, writable sysinfo for the call.
     if unsafe { libc::sysinfo(&mut si) } != 0 {
         return None;
     }
@@ -46,6 +47,7 @@ pub fn statvfs(path: &str) -> Option<Disk> {
     let c = CString::new(path).ok()?;
     // SAFETY: zeroed statvfs is a valid out-parameter; `c` is a live NUL-terminated string.
     let mut sv: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `c` is NUL-terminated and `sv` is writable for the call.
     if unsafe { libc::statvfs(c.as_ptr(), &mut sv) } != 0 {
         return None;
     }
@@ -86,6 +88,7 @@ pub fn win_size() -> (u16, u16) {
 fn win_size_of(fd: RawFd) -> (u16, u16) {
     // SAFETY: zeroed winsize is a valid out-parameter for TIOCGWINSZ.
     let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+    // SAFETY: TIOCGWINSZ writes one winsize into `ws`; a bad fd is only an error.
     let ok = unsafe { libc::ioctl(fd, libc::TIOCGWINSZ as _, &mut ws) } == 0;
     if ok && ws.ws_col > 0 && ws.ws_row > 0 {
         (ws.ws_col, ws.ws_row)
@@ -120,6 +123,7 @@ impl RawMode {
     fn enter_inner(fd: RawFd, global: bool) -> io::Result<RawMode> {
         // SAFETY: zeroed termios is a valid out-parameter; tcgetattr fills it.
         let mut saved: libc::termios = unsafe { std::mem::zeroed() };
+        // SAFETY: tcgetattr writes one termios into `saved`; a bad fd is only an error.
         if unsafe { libc::tcgetattr(fd, &mut saved) } != 0 {
             return Err(io::Error::last_os_error());
         }

@@ -327,6 +327,22 @@ mod tests {
     }
 
     #[test]
+    fn no_cmdline_means_no_command_line_is_ever_read() {
+        for no_cmdline in [false, true] {
+            let cfg = Config {
+                no_cmdline,
+                ..fast()
+            };
+            let (mut c, mut st) = collector(&cfg, GpuOpen::Absent, &["/nonexistent/sensor"]);
+            c.tick(Instant::now(), &mut st);
+            st.ui.table.update(&st.procs);
+            c.refresh_cmdline(&mut st);
+            assert_eq!(st.cmdline.is_none(), no_cmdline, "{:?}", st.cmdline);
+            c.stop();
+        }
+    }
+
+    #[test]
     fn live_gpu_samples_reach_the_state_and_its_history() {
         let (mut c, mut st) = collector(&fast(), mock_gpu(Mock::new()), &["/nonexistent/sensor"]);
         assert!(

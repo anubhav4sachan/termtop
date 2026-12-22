@@ -1,0 +1,2 @@
+# Mutants that change nothing observable. Tab-separated: file, change, line of code,
+# occurrence, reason. Add one only after reading why no test could tell the difference.

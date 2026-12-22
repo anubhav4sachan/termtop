@@ -499,3 +499,60 @@ fn suspend_restores_the_terminal_and_resume_takes_it_back() {
     t.send(b"q");
     assert_eq!(t.exit().0, Some(0));
 }
+
+/// SECURITY.md: writes no files, opens no listening sockets.
+#[test]
+fn a_running_tui_writes_no_file_and_listens_on_nothing() {
+    let dir = std::env::temp_dir().join(format!("termtop-quiet-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let home = dir.to_str().unwrap();
+    let mut t = Tui::start(
+        &["--selftest-status", "--interval", "100ms"],
+        &[
+            ("HOME", home),
+            ("TMPDIR", home),
+            ("XDG_CONFIG_HOME", home),
+            ("XDG_CACHE_HOME", home),
+        ],
+    );
+    t.wait_for("a few frames", |t| last(t).is_some_and(|h| h.tick >= 5));
+    let proc_dir = format!("/proc/{}", t.child.id());
+    let mut sockets = Vec::new();
+    for fd in std::fs::read_dir(format!("{proc_dir}/fd"))
+        .unwrap()
+        .flatten()
+    {
+        let Ok(target) = std::fs::read_link(fd.path()) else {
+            continue; // closed since it was listed
+        };
+        let target = target.to_string_lossy().into_owned();
+        if let Some(inode) = target.strip_prefix("socket:[") {
+            sockets.push(inode.trim_end_matches(']').to_string());
+        } else if target.starts_with('/') && !target.starts_with("/dev/") {
+            let info = format!("{proc_dir}/fdinfo/{}", fd.file_name().to_string_lossy());
+            let flags = std::fs::read_to_string(info).unwrap_or_default();
+            let writable = flags
+                .lines()
+                .find_map(|l| l.strip_prefix("flags:"))
+                .and_then(|v| u32::from_str_radix(v.trim(), 8).ok())
+                .is_some_and(|f| f & 3 != 0);
+            assert!(!writable, "open for writing: {target}");
+        }
+    }
+    // Android hides /proc/net from apps: nothing to check there
+    for table in ["tcp", "tcp6"] {
+        let text = std::fs::read_to_string(format!("/proc/net/{table}")).unwrap_or_default();
+        for row in text.lines().skip(1) {
+            let col: Vec<&str> = row.split_whitespace().collect();
+            let listening = col.get(3) == Some(&"0A");
+            let ours = col.get(9).is_some_and(|i| sockets.iter().any(|s| s == i));
+            assert!(!(listening && ours), "listening: {row}");
+        }
+    }
+    t.send(b"q");
+    assert_eq!(t.exit().0, Some(0));
+    let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(left.is_empty(), "{left:?}");
+}
