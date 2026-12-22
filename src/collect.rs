@@ -186,8 +186,9 @@ impl Collector {
         let s = &*self.shared;
         st.battery = lock(&s.battery).clone();
         st.wifi = lock(&s.wifi).clone();
-        st.addrs = lock(&s.addrs).clone().unwrap_or_default();
-        st.tailscale = tailscale_up(&st.addrs);
+        let addrs = lock(&s.addrs).clone();
+        st.tailscale = addrs.as_deref().map(tailscale_up);
+        st.addrs = addrs.unwrap_or_default();
         st.ping = *lock(&s.ping);
         st.services = lock(&s.services).clone().unwrap_or_default();
     }
@@ -312,6 +313,16 @@ mod tests {
         c.tick(Instant::now(), &mut st);
         assert!(st.disk.is_some(), "root fallback");
         assert_eq!(st.disk_path, "/");
+        c.stop();
+    }
+
+    #[test]
+    fn a_network_nobody_could_read_is_not_reported_as_tailscale_down() {
+        let (mut c, mut st) = collector(&fast(), GpuOpen::Absent, &["/nonexistent/sensor"]);
+        c.tick(Instant::now(), &mut st);
+        st.cols = 120;
+        let line = crate::view::panels::header(&st, 120, 1).remove(0);
+        assert!(!line.contains("ts:"), "{line}");
         c.stop();
     }
 

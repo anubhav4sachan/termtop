@@ -55,7 +55,7 @@ fn empty() -> Deps {
         battery: Box::new(|| None),
         wifi: Box::new(|| None),
         links: Box::new(Vec::new),
-        addrs: Box::new(Vec::new),
+        addrs: Box::new(|| Some(Vec::new())),
         probes: Box::new(Probed::default),
         gpu: Box::new(|_, _| GpuSnap::Absent),
     }
@@ -94,7 +94,7 @@ fn counting() -> (Deps, Arc<[AtomicUsize; 6]>) {
         }),
         addrs: Box::new(move || {
             a();
-            Vec::new()
+            Some(Vec::new())
         }),
         probes: Box::new(move || {
             p();
@@ -160,7 +160,7 @@ fn json_runs_probes_in_parallel_with_cpu_window() {
     });
     deps.addrs = Box::new(move || {
         std::thread::sleep(sleepy(1000));
-        Vec::new()
+        Some(Vec::new())
     });
     let t = Instant::now();
     take_snapshot_with(&cfg(), &src(), &deps, WINDOW);
@@ -404,4 +404,19 @@ fn processes_sort_by_cpu_then_pid_with_unknown_last() {
     v.sort_by(by_cpu_then_pid);
     let pids: Vec<u32> = v.iter().map(|p| p.pid).collect();
     assert_eq!(pids, [7, 3, 5, 9]);
+}
+
+#[test]
+fn json_says_null_not_down_when_the_addresses_could_not_be_read() {
+    let mut deps = empty();
+    deps.addrs = Box::new(|| None);
+    let s = take_snapshot_with(&cfg(), &src(), &deps, Duration::from_millis(10));
+    let j = to_json(&s);
+    assert!(j.contains("\"addresses\":null"), "{j}");
+    assert!(j.contains("\"tailscale_up\":null"), "{j}");
+    // read and empty is a real answer
+    let s = take_snapshot_with(&cfg(), &src(), &empty(), Duration::from_millis(10));
+    let j = to_json(&s);
+    assert!(j.contains("\"addresses\":[]"), "{j}");
+    assert!(j.contains("\"tailscale_up\":false"), "{j}");
 }

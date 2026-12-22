@@ -29,7 +29,7 @@ fn address(st: &State, iface: &str) -> Option<IpAddr> {
 fn status_line(st: &State, name: &str, w: usize) -> String {
     let mut parts: Vec<String> = Vec::new();
     parts.push(address(st, name).map_or("no address".into(), |ip| ip.to_string()));
-    if st.tailscale && (name.starts_with("tun") || name.starts_with("tailscale")) {
+    if st.tailscale == Some(true) && (name.starts_with("tun") || name.starts_with("tailscale")) {
         parts.push("ts:up".into());
     }
     if name.starts_with("wlan") {

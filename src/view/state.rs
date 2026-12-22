@@ -35,7 +35,8 @@ pub struct State {
     pub battery: Option<Battery>,
     pub wifi: Option<Wifi>,
     pub addrs: Vec<Addr>,
-    pub tailscale: bool,
+    /// `None` until the addresses have been read.
+    pub tailscale: Option<bool>,
     pub ping_on: bool,
     pub ping: Option<ProbeResult>,
     pub services: Vec<(Svc, ProbeResult)>,
@@ -93,7 +94,7 @@ impl State {
             battery: None,
             wifi: None,
             addrs: Vec::new(),
-            tailscale: false,
+            tailscale: None,
             ping_on: false,
             ping: None,
             services: Vec::new(),
@@ -247,7 +248,7 @@ pub mod demo {
             ssid: None,
             bssid: None,
         });
-        s.tailscale = true;
+        s.tailscale = Some(true);
         s.addrs = vec![Addr {
             iface: "wlan0".into(),
             ip: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20)),

@@ -1,6 +1,6 @@
 //! CPU box: one bar per core, then a summary line (total, load, per-cluster clock).
 
-use super::{bar, fit, heat, paint};
+use super::{bar, fit, fit_hints, heat, paint};
 use crate::graph::sparkline;
 use crate::sample::cpu::CoreStat;
 use crate::view::state::State;
@@ -151,7 +151,8 @@ pub fn cpu_panel(st: &State, w: usize, h: usize) -> Vec<String> {
     // the maximum clocks are the first thing to give way on a narrow box
     let mut summary = summary_with(true);
     if visible_width(&summary) > w {
-        summary = summary_with(false);
+        // then whole values from the end, never half of one
+        summary = fit_hints(&summary_with(false), w);
     }
     if tilde && visible_width(&summary) + 14 <= w {
         summary += "  (cpuidle est.)";
@@ -332,5 +333,23 @@ mod tests {
         let mut st = demo::state();
         st.cpu = None;
         assert_eq!(cpu_panel(&st, 30, 3), vec!["cpu n/a", "", ""]);
+    }
+
+    #[test]
+    fn a_narrow_summary_drops_whole_values_never_half_of_one() {
+        let st = demo::state();
+        let last = |w| cpu_panel(&st, w, 9).pop().unwrap();
+        let wide = last(59);
+        let known: Vec<&str> = wide
+            .split_whitespace()
+            .flat_map(|t| std::iter::once(t).chain(t.split('/')))
+            .collect();
+        for w in 16..59 {
+            let line = last(w);
+            for token in line.split_whitespace() {
+                assert!(known.contains(&token), "width {w}: {token:?} in {line:?}");
+            }
+            assert!(line.contains("total"), "width {w}: {line:?}");
+        }
     }
 }

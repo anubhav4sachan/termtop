@@ -161,10 +161,9 @@ pub fn header(st: &State, w: usize, h: usize) -> Vec<String> {
     if let Some(up) = st.uptime_s {
         parts.push((3, format!("up {}", fmt::uptime_short(up))));
     }
-    parts.push((
-        2,
-        format!("ts:{}", if st.tailscale { "up" } else { "down" }),
-    ));
+    if let Some(up) = st.tailscale {
+        parts.push((2, format!("ts:{}", if up { "up" } else { "down" })));
+    }
     if let Some(r) = st.wifi.as_ref().and_then(|w| w.rssi_dbm) {
         parts.push((4, format!("wifi {r}dBm")));
     }
@@ -242,15 +241,30 @@ pub fn footer(kind: BoxKind, st: &State, room: usize) -> Option<String> {
         return None;
     }
     Some(match &st.ui.mode {
-        Input::Filter => format!("filter: {}_", clean(st.ui.table.filter())),
-        Input::Kill(k) if k.need_name => {
-            format!(
-                "type '{}' to confirm: {}_",
-                clean(&k.target.name),
-                clean(&k.typed)
-            )
+        Input::Filter => {
+            let typed = format!("{}_", clean(st.ui.table.filter()));
+            format!("filter: {}", tail(&typed, room.saturating_sub(8)))
         }
-        Input::Kill(k) => format!("kill {} ({})? [y/N]", clean(&k.target.name), k.target.pid),
+        Input::Kill(k) if k.need_name => {
+            let name = clean(&k.target.name);
+            // measured with the whole name typed, so the prompt does not change while typing
+            let long = format!("type '{name}' to confirm: ");
+            let prompt = if visible_width(&long) + visible_width(&name) < room {
+                long
+            } else {
+                format!("type '{name}': ")
+            };
+            tail(&format!("{prompt}{}_", clean(&k.typed)), room)
+        }
+        Input::Kill(k) => {
+            let name = clean(&k.target.name);
+            let long = format!("kill {name} ({})? [y/N]", k.target.pid);
+            if visible_width(&long) <= room {
+                long
+            } else {
+                format!("kill {name}? [y/N]")
+            }
+        }
         Input::Normal if !st.ui.status.is_empty() => clean(&st.ui.status),
         Input::Normal => fit_hints(
             "own UID only · q quit  space pause  c m p i sort  / filter  k K kill  t tree  n net",
@@ -259,10 +273,19 @@ pub fn footer(kind: BoxKind, st: &State, room: usize) -> Option<String> {
     })
 }
 
+/// The end of `text` that fits in `room` columns: what was typed last stays in view.
+fn tail(text: &str, room: usize) -> String {
+    let mut start = 0;
+    while visible_width(&text[start..]) > room {
+        start += text[start..].chars().next().map_or(1, char::len_utf8);
+    }
+    text[start..].to_string()
+}
+
 /// `text` made of parts separated by two spaces, cut to `room` columns by dropping whole parts
 /// from the end (never in the middle of a hint). If even the first part is too long it is
 /// shortened.
-fn fit_hints(text: &str, room: usize) -> String {
+pub(super) fn fit_hints(text: &str, room: usize) -> String {
     let mut out = String::new();
     for (i, part) in text.split("  ").enumerate() {
         let next = if i == 0 {
@@ -511,7 +534,7 @@ mod tests {
             assert!(l[0].contains(want), "{want} in {:?}", l[0]);
         }
         let mut st = demo::state();
-        st.tailscale = false;
+        st.tailscale = Some(false);
         st.ui.paused = true;
         let l = header(&st, 100, 1);
         assert!(l[0].contains("ts:down") && l[0].contains("PAUSED"), "{l:?}");
@@ -780,5 +803,46 @@ mod tests {
         );
         // too narrow for even the first part: shortened, never longer than the room
         assert!(visible_width(&footer(BoxKind::Proc, &st, 10).unwrap()) <= 10);
+    }
+
+    #[test]
+    fn what_you_type_stays_visible_on_a_40_column_screen() {
+        let room = 40 - 6;
+        let mut st = demo::state();
+        st.ui.mode = Input::Kill(crate::controls::KillPrompt {
+            target: demo::state().procs[0].clone(),
+            sig: libc::SIGTERM,
+            need_name: true,
+            typed: "sshd-ses".into(),
+        });
+        if let Input::Kill(k) = &mut st.ui.mode {
+            k.target.name = "sshd-session".into();
+        }
+        let f = footer(BoxKind::Proc, &st, room).unwrap();
+        assert!(visible_width(&f) <= room, "{f:?}");
+        assert!(
+            f.contains("sshd-session") && f.ends_with("sshd-ses_"),
+            "{f:?}"
+        );
+
+        // the longest name a process can have still leaves the answer keys on screen
+        let mut target = demo::state().procs[0].clone();
+        (target.name, target.pid) = ("123456789012345".into(), 4_194_304);
+        st.ui.mode = Input::Kill(crate::controls::KillPrompt {
+            target,
+            sig: libc::SIGTERM,
+            need_name: false,
+            typed: String::new(),
+        });
+        let f = footer(BoxKind::Proc, &st, room).unwrap();
+        assert!(visible_width(&f) <= room && f.ends_with("[y/N]"), "{f:?}");
+
+        st.ui.mode = Input::Filter;
+        for c in "a-very-long-filter-that-cannot-fit-END".chars() {
+            st.ui.table.push_filter(c);
+        }
+        let f = footer(BoxKind::Proc, &st, room).unwrap();
+        assert!(visible_width(&f) <= room, "{f:?}");
+        assert!(f.starts_with("filter: ") && f.ends_with("-END_"), "{f:?}");
     }
 }

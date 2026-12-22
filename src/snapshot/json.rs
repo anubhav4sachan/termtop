@@ -123,17 +123,25 @@ fn net(j: &mut JsonOut, sn: &Snapshot) {
     j.key("net");
     j.obj_start();
     j.key("addresses");
-    j.arr_start();
-    for a in &sn.addrs {
-        j.obj_start();
-        kv_str(j, "iface", &a.iface);
-        kv_str(j, "ip", &a.ip.to_string());
-        kv_int(j, "prefix", Some(i64::from(a.prefix)));
-        j.obj_end();
+    match &sn.addrs {
+        Some(addrs) => {
+            j.arr_start();
+            for a in addrs {
+                j.obj_start();
+                kv_str(j, "iface", &a.iface);
+                kv_str(j, "ip", &a.ip.to_string());
+                kv_int(j, "prefix", Some(i64::from(a.prefix)));
+                j.obj_end();
+            }
+            j.arr_end();
+        }
+        None => j.null(),
     }
-    j.arr_end();
     j.key("tailscale_up");
-    j.bool(sn.tailscale_up);
+    match sn.tailscale_up {
+        Some(up) => j.bool(up),
+        None => j.null(),
+    }
     j.key("wifi");
     match &sn.wifi {
         Some(w) => {

@@ -70,8 +70,9 @@ pub struct Snapshot {
     pub wifi: Option<Wifi>,
     /// Include SSID and BSSID in the JSON (`--wifi-details`).
     pub wifi_details: bool,
-    pub addrs: Vec<Addr>,
-    pub tailscale_up: bool,
+    /// `None` when neither netlink nor `ip` could read them.
+    pub addrs: Option<Vec<Addr>>,
+    pub tailscale_up: Option<bool>,
     pub ifaces: Vec<IfaceSnap>,
     pub ping: Option<ProbeResult>,
     pub services: Vec<(Svc, ProbeResult)>,
@@ -93,7 +94,7 @@ pub struct Deps {
     pub battery: Src<Option<Battery>>,
     pub wifi: Src<Option<Wifi>>,
     pub links: Src<Vec<LinkStats>>,
-    pub addrs: Src<Vec<Addr>>,
+    pub addrs: Src<Option<Vec<Addr>>>,
     pub probes: Src<Probed>,
     /// `(live counters wanted, window)`.
     pub gpu: Box<dyn Fn(bool, Duration) -> GpuSnap + Send + Sync>,
@@ -266,7 +267,7 @@ pub fn take_snapshot_with(cfg: &Config, src: &Sources, deps: &Deps, window: Dura
         battery,
         wifi,
         wifi_details: cfg.wifi_details,
-        tailscale_up: tailscale_up(&addrs),
+        tailscale_up: addrs.as_deref().map(tailscale_up),
         addrs,
         ifaces,
         ping: probed.ping,

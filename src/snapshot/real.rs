@@ -31,7 +31,7 @@ impl Deps {
                     .map(|b| parse_links(&b))
                     .unwrap_or_default()
             }),
-            addrs: Box::new(move || read_addrs(&a).unwrap_or_default()),
+            addrs: Box::new(move || read_addrs(&a)),
             probes: Box::new(move || Probed {
                 services: read_services(&p),
                 ping: p.ping.map(|addr| probe_tcp(addr, p.probe_timeout)),
