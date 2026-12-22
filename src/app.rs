@@ -279,6 +279,7 @@ pub fn run(cfg: &Config) -> i32 {
             );
             let code = app.run_loop(sig_fd);
             app.col.stop();
+            crate::net::cmd::kill_running();
             code
         }
         Err(WriteError::Closed) => 0,

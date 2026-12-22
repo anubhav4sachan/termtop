@@ -412,3 +412,40 @@ fn resume_resets_cpu_baseline_and_kicks_sensors() {
 fn bin() -> String {
     std::env::var("TERMTOP_TEST_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_termtop").into())
 }
+
+/// A hung sensor command must not outlive the TUI: it runs outside the terminal's process
+/// group, so nothing else would stop it.
+#[test]
+fn quitting_kills_a_hung_sensor_command() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("termtop-hung-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let pidfile = dir.join("pid");
+    let script = dir.join("termux-battery-status");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n", pidfile.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+    let mut t = Tui::start(&["--selftest-status"], &[("PATH", &path)]);
+    let mut pid = String::new();
+    let start = Instant::now();
+    while pid.trim().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(8), "sensor never ran");
+        sleep(Duration::from_millis(20));
+        pid = std::fs::read_to_string(&pidfile).unwrap_or_default();
+    }
+    t.send(b"q");
+    assert_eq!(t.exit().0, Some(0));
+    let stat = format!("/proc/{}/stat", pid.trim());
+    let gone = || std::fs::read_to_string(&stat).map_or(true, |s| s.contains(") Z "));
+    let start = Instant::now();
+    while !gone() && start.elapsed() < Duration::from_secs(2) {
+        sleep(Duration::from_millis(20));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(gone(), "sleep {} outlived termtop", pid.trim());
+}

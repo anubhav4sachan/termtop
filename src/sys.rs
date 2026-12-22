@@ -227,6 +227,15 @@ pub fn kill(pid: i32, sig: i32) -> io::Result<()> {
     }
 }
 
+/// SIGKILLs every process in the group `pgid` (a command we started as its own group leader).
+/// Refuses `pgid <= 1`, which would mean our own group or everything.
+pub fn kill_group(pgid: u32) {
+    if let Some(p) = i32::try_from(pgid).ok().filter(|&p| p > 1) {
+        // SAFETY: kill(2) takes plain integers.
+        unsafe { libc::kill(-p, libc::SIGKILL) };
+    }
+}
+
 /// Waits up to `timeout_ms` (-1 = forever) for any of `fds` to become readable (or hang up).
 /// Returns one flag per fd. An interrupting signal returns all `false`, so callers just loop.
 pub fn wait_readable(fds: &[RawFd], timeout_ms: i32) -> io::Result<Vec<bool>> {
