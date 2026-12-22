@@ -158,8 +158,11 @@ impl Drop for GpuHandle {
 /// `<root>/<pid>/fd/*` links only (`maps` can be huge and is never read). Listing `/proc` itself
 /// would make the kernel walk every process on the system, 6 ms on a sleeping core. Sorted.
 pub fn gpu_pids(root: &Path, pids: impl IntoIterator<Item = u32>) -> Vec<u32> {
+    // termtop holds the node itself while the counters are live: that is not a client
+    let me = std::process::id();
     let mut found: Vec<u32> = pids
         .into_iter()
+        .filter(|&pid| pid != me)
         .take(MAX_PIDS_SCANNED)
         .filter(|pid| {
             let Ok(fds) = std::fs::read_dir(root.join(pid.to_string()).join("fd")) else {
@@ -303,6 +306,20 @@ mod tests {
         assert!(why.contains("timed out") || why.contains("Timed"), "{why}");
         assert!(h.latest().is_none());
         h.stop();
+    }
+
+    #[test]
+    fn gpu_pids_does_not_count_termtop_itself() {
+        let root = std::env::temp_dir().join(format!("termtop-gpu-self-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let me = std::process::id();
+        for pid in [me, me + 1] {
+            let fd = root.join(pid.to_string()).join("fd");
+            std::fs::create_dir_all(&fd).unwrap();
+            std::os::unix::fs::symlink(MALI_NODE, fd.join("3")).unwrap();
+        }
+        assert_eq!(gpu_pids(&root, [me, me + 1]), vec![me + 1]);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
