@@ -106,9 +106,9 @@ impl App {
                 };
                 self.st.ui.status = match send_kill(&self.proc_root, &target, sig) {
                     Ok(()) => format!("sent {name} to {} ({})", target.pid, target.name),
+                    // the list catches up at the next tick: a sample now would be a few ms long
                     Err(e) => e,
                 };
-                self.on_tick(now);
             }
         }
         None
@@ -139,7 +139,7 @@ impl App {
     }
 
     /// Runs until the user quits, stdin or stdout goes away, or a terminating signal arrives.
-    fn run_loop(&mut self, sig_fd: RawFd) -> i32 {
+    fn run_loop(&mut self, sig_fd: RawFd) -> Result<i32, Failure> {
         let mut keys = KeyState::default();
         let mut pending_since: Option<Instant> = None;
         let mut next_tick = Instant::now();
@@ -158,12 +158,12 @@ impl App {
             let wait = poll_wait(tick_wait, esc_left(pending_since, now));
             let ready = match sys::wait_readable(&[libc::STDIN_FILENO, sig_fd], wait) {
                 Ok(r) => r,
-                Err(e) => return fail("poll", &e),
+                Err(e) => return Err(("poll", e)),
             };
             let mut pressed = Vec::new();
             if ready[1] {
                 match drain_signals(sig_fd) {
-                    Signals::Exit(code) => return code,
+                    Signals::Exit(code) => return Ok(code),
                     Signals::Resize => {
                         dirty = true;
                         self.clear = true;
@@ -172,13 +172,13 @@ impl App {
                         sys::suspend();
                         // also here: a discarded stop sends no SIGCONT
                         if let Err(e) = self.resume_screen() {
-                            return fail("resume", &e);
+                            return Err(("resume", e));
                         }
                         dirty = true;
                     }
                     Signals::Continued => {
                         if let Err(e) = self.resume_screen() {
-                            return fail("resume", &e);
+                            return Err(("resume", e));
                         }
                         dirty = true;
                     }
@@ -187,12 +187,12 @@ impl App {
             }
             if ready[0] {
                 match sys::read_fd(libc::STDIN_FILENO, &mut buf) {
-                    Ok(0) => return 0,
+                    Ok(0) => return Ok(0),
                     Ok(n) => pressed = parse_keys(&buf[..n], &mut keys),
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                    Err(e) if e.raw_os_error() == Some(libc::EIO) => return 0,
-                    Err(e) => return fail("read", &e),
+                    Err(e) if e.raw_os_error() == Some(libc::EIO) => return Ok(0),
+                    Err(e) => return Err(("read", e)),
                 }
             } else if esc_left(pending_since, Instant::now()) == Some(Duration::ZERO) {
                 // the grace really ran out (an interrupted poll returns early and is not it)
@@ -206,7 +206,7 @@ impl App {
             for k in pressed {
                 dirty = true;
                 if let Some(code) = self.on_key(k, Instant::now()) {
-                    return code;
+                    return Ok(code);
                 }
             }
             if std::mem::take(&mut self.resumed) {
@@ -222,8 +222,8 @@ impl App {
                 dirty = false;
                 match self.draw() {
                     Ok(()) => {}
-                    Err(WriteError::Closed) => return 0,
-                    Err(WriteError::Io(e)) => return fail("write", &e),
+                    Err(WriteError::Closed) => return Ok(0),
+                    Err(WriteError::Io(e)) => return Err(("write", e)),
                 }
             }
         }
@@ -249,13 +249,17 @@ fn poll_wait(tick_wait: i32, esc_left: Option<Duration>) -> i32 {
     }
 }
 
-fn fail(what: &str, e: &io::Error) -> i32 {
-    // The terminal is restored by the caller before this reaches the user.
-    let _ = io::Write::write_all(
-        &mut io::stderr(),
-        format!("termtop: {what}: {e}\n").as_bytes(),
-    );
-    1
+/// What ended the UI: the step that failed and why.
+type Failure = (&'static str, io::Error);
+
+/// Restores the terminal, then reports: written first, a message would land on the alternate
+/// screen and vanish with it.
+fn finish(result: Result<i32, Failure>, restore: impl FnOnce(), err: &mut impl io::Write) -> i32 {
+    restore();
+    result.unwrap_or_else(|(what, e)| {
+        let _ = err.write_all(format!("termtop: {what}: {e}\n").as_bytes());
+        1
+    })
 }
 
 enum Signals {
@@ -297,9 +301,12 @@ pub fn run(cfg: &Config) -> i32 {
     let sig_fd = sys::install_signals();
     let raw = match sys::RawMode::enter() {
         Ok(r) => r,
-        Err(e) => return fail("needs a terminal on stdin", &e),
+        Err(e) => {
+            let failure = Err(("needs a terminal on stdin", e));
+            return finish(failure, || (), &mut io::stderr());
+        }
     };
-    let code = match out::write_all(&mut io::stdout(), ENTER) {
+    let result = match out::write_all(&mut io::stdout(), ENTER) {
         Ok(()) => {
             let mut app = App::new(
                 cfg,
@@ -308,16 +315,15 @@ pub fn run(cfg: &Config) -> i32 {
                 netlink_links(),
                 gpu::open(),
             );
-            let code = app.run_loop(sig_fd);
+            let result = app.run_loop(sig_fd);
             app.col.stop();
             crate::net::cmd::kill_running();
-            code
+            result
         }
-        Err(WriteError::Closed) => 0,
-        Err(WriteError::Io(e)) => fail("write", &e),
+        Err(WriteError::Closed) => Ok(0),
+        Err(WriteError::Io(e)) => Err(("write", e)),
     };
-    drop(raw); // restores the terminal
-    code
+    finish(result, || drop(raw), &mut io::stderr())
 }
 
 #[cfg(test)]
@@ -662,5 +668,40 @@ mod tests {
             "panels see the real size"
         );
         a.col.stop();
+    }
+
+    #[test]
+    fn a_kill_takes_no_extra_sample() {
+        // a sample a few ms after a tick would put a spike into the graphs
+        let mut v = Victim::new("kill-no-tick");
+        let mut a = app_on(v.root.clone());
+        let t = Instant::now();
+        a.on_tick(t);
+        a.on_key(Key::Char('k'), t);
+        a.on_key(Key::Char('y'), t);
+        assert!(v.exit().is_some(), "the child is still running");
+        assert_eq!(a.st.ticks, 1);
+        a.col.stop();
+    }
+
+    #[test]
+    fn an_exit_error_is_printed_after_the_screen_is_restored() {
+        // written earlier it lands on the alternate screen and vanishes with it
+        struct Err<'a>(&'a std::cell::Cell<bool>, Vec<u8>);
+        impl io::Write for Err<'_> {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                assert!(self.0.get(), "printed before the restore");
+                self.1.extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let restored = std::cell::Cell::new(false);
+        let mut err = Err(&restored, Vec::new());
+        let failure = Result::Err(("read", io::Error::other("boom")));
+        assert_eq!(finish(failure, || restored.set(true), &mut err), 1);
+        assert_eq!(err.1, b"termtop: read: boom\n");
     }
 }
