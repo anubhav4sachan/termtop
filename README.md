@@ -113,7 +113,8 @@ with the default 2 s refresh and 30 s sensor interval uses 0.85% and 0.90 MB. At
 ## Security
 
 See [SECURITY.md](SECURITY.md). Terminal output is stripped of control characters, `k`
-refuses PID 1 and itself, makes you type the name of its ancestors and any `sshd*`, and every read is bounded.
+refuses PID 1 and itself, makes you type the name of its ancestors, any `sshd*` and the Termux app, and every read is
+bounded. The cursor stays on the top row until you move it.
 
 ## Roadmap
 

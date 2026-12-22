@@ -150,6 +150,8 @@ pub struct Table {
     pub tree: bool,
     filter: String,
     selected: Option<u32>,
+    /// The user has moved the cursor: until then it stays on the top row.
+    moved: bool,
     order: Vec<u32>,
 }
 
@@ -163,6 +165,7 @@ impl Table {
             tree: false,
             filter: String::new(),
             selected: None,
+            moved: false,
             order: Vec::new(),
         }
     }
@@ -186,6 +189,7 @@ impl Table {
     #[cfg(test)]
     pub fn select_pid(&mut self, pid: u32) {
         self.selected = Some(pid);
+        self.moved = true;
     }
     pub fn selected(&self) -> Option<u32> {
         self.selected
@@ -268,15 +272,15 @@ impl Table {
         }
         out
     }
-    /// Re-anchors the cursor after new samples: it follows its pid, or moves to the neighbour
-    /// at the same position if that pid is gone.
+    /// Re-anchors the cursor after new samples. Once moved it follows its pid, or goes to the
+    /// neighbour at the same position if that pid is gone; before that it stays on the top row.
     pub fn update(&mut self, procs: &[Proc]) {
         let new: Vec<u32> = self
             .visible(procs)
             .into_iter()
             .map(|i| procs[i].pid)
             .collect();
-        self.selected = match self.selected {
+        self.selected = match self.selected.filter(|_| self.moved) {
             Some(p) if new.contains(&p) => Some(p),
             Some(p) => {
                 // gone: the process now at its old row, or the last row
@@ -298,6 +302,7 @@ impl Table {
             .unwrap_or(0) as i64;
         let to = (at + i64::from(delta)).clamp(0, self.order.len() as i64 - 1);
         self.selected = Some(self.order[to as usize]);
+        self.moved = true;
     }
 }
 
@@ -573,6 +578,30 @@ mod tests {
             got,
             vec![(2, 0), (3, 1)],
             "init is filtered out so child becomes a root"
+        );
+    }
+
+    #[test]
+    fn the_cursor_stays_on_the_top_row_until_the_user_moves_it() {
+        let mut t = Table::new();
+        let mut procs = [p(10, 1, "a", None), p(20, 1, "b", None)];
+        t.update(&procs);
+        assert_eq!(t.selected(), Some(10), "no rates yet: lowest pid is on top");
+        procs[1].cpu_pct = Some(5.0);
+        t.update(&procs);
+        assert_eq!(
+            t.selected(),
+            Some(20),
+            "nobody chose pid 10: stay on the top row"
+        );
+        t.move_cursor(1);
+        assert_eq!(t.selected(), Some(10));
+        procs[0].cpu_pct = Some(50.0);
+        t.update(&procs);
+        assert_eq!(
+            t.selected(),
+            Some(10),
+            "a chosen process is followed by pid"
         );
     }
 }

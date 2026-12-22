@@ -21,7 +21,8 @@ Only the latest release is supported.
   SSIDs) of control characters before it reaches the terminal, so a hostile process name cannot
   inject escape sequences.
 - `k` / `K` ask for confirmation, refuse PID 1 and termtop itself, require typing the name for
-  its ancestors and any `sshd*`, and re-check the process start time before sending the signal.
+  its ancestors, any `sshd*` and the Termux
+  app (`com.termux`), and re-check the process start time before sending the signal.
 - `--json` leaves out command lines, SSID and BSSID unless `--wifi-details` is given.
 - A panic or fatal signal restores the terminal; a panic exits with code 2.
 

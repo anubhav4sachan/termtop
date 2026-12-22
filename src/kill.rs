@@ -40,6 +40,10 @@ fn ancestors(me: u32, proc_root: &Path) -> HashSet<u32> {
     seen
 }
 
+/// Android's Termux app process: killing it takes sshd and every session with it, and it is not
+/// one of our ancestors (sshd detaches to pid 1).
+const TERMUX_APP: &str = "com.termux";
+
 /// PID 1, pid 0 and ourselves are refused. Our ancestors (the shell, tmux, sshd that carry
 /// this session) and anything named `sshd*` (OpenSSH 9.8+ `sshd-session` hangs off pid 1 under
 /// tmux, so the walk alone would miss it) need the name typed; everything else a y/N.
@@ -50,7 +54,10 @@ pub fn kill_check(target: &Proc, me: u32, proc_root: &Path) -> KillVerdict {
     if target.pid == me {
         return KillVerdict::Refuse("refusing to kill termtop itself");
     }
-    if target.name.starts_with("sshd") || ancestors(me, proc_root).contains(&target.pid) {
+    if target.name.starts_with("sshd")
+        || target.name == TERMUX_APP
+        || ancestors(me, proc_root).contains(&target.pid)
+    {
         return KillVerdict::TypeName;
     }
     KillVerdict::Confirm
@@ -134,6 +141,16 @@ mod tests {
             kill_check(&proc(0, 0, "x", 0), 100, &t.0),
             KillVerdict::Refuse(_)
         ));
+    }
+
+    #[test]
+    fn the_termux_app_needs_its_name_but_its_api_plugin_does_not() {
+        // killing the app takes sshd and every session with it, and it is not our ancestor
+        let t = Tree::new("termux");
+        t.add(100, "termtop", 1, 5);
+        let check = |name| kill_check(&proc(5458, 1, name, 5), 100, &t.0);
+        assert_eq!(check("com.termux"), KillVerdict::TypeName);
+        assert_eq!(check("com.termux.api"), KillVerdict::Confirm);
     }
 
     #[test]
