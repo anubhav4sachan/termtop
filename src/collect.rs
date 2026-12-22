@@ -131,7 +131,9 @@ impl Collector {
             st.mem_hist
                 .push(st.mem.used_kb() as f32 / st.mem.total_kb as f32 * 100.0);
         }
-        st.disk = disk_usage(&self.disk);
+        let disk = disk_usage(&self.disk);
+        st.disk_path = disk.map_or(self.disk.as_str(), |d| d.1).to_string();
+        st.disk = disk.map(|d| d.0);
         self.net(now, st);
         self.sensors_into(st);
 
@@ -298,6 +300,19 @@ mod tests {
             std::thread::sleep(Duration::from_millis(15));
         }
         false
+    }
+
+    #[test]
+    fn a_disk_path_that_does_not_exist_is_not_the_label_of_root_figures() {
+        let cfg = Config {
+            disk: "/definitely/not/a/path".into(),
+            ..fast()
+        };
+        let (mut c, mut st) = collector(&cfg, GpuOpen::Absent, &["/nonexistent/sensor"]);
+        c.tick(Instant::now(), &mut st);
+        assert!(st.disk.is_some(), "root fallback");
+        assert_eq!(st.disk_path, "/");
+        c.stop();
     }
 
     #[test]

@@ -58,9 +58,13 @@ pub fn read_meminfo(path: &Path) -> Option<MemInfo> {
     read_bounded(path).map(|s| parse_meminfo(&s))
 }
 
-/// Total, used and available bytes of the filesystem holding `path`; falls back to `/`.
-pub fn disk_usage(path: &str) -> Option<Disk> {
-    sys::statvfs(path).or_else(|| sys::statvfs("/"))
+/// Total, used and available bytes of the filesystem holding `path`, falling back to `/`;
+/// with the path that was actually measured, so the fallback is never shown under `path`.
+pub fn disk_usage(path: &str) -> Option<(Disk, &str)> {
+    match sys::statvfs(path) {
+        Some(d) => Some((d, path)),
+        None => sys::statvfs("/").map(|d| (d, "/")),
+    }
 }
 
 #[cfg(test)]
@@ -123,9 +127,10 @@ mod tests {
 
     #[test]
     fn disk_usage_falls_back_to_root() {
-        let d = disk_usage("/definitely/not/a/path").expect("root fallback");
+        let (d, at) = disk_usage("/definitely/not/a/path").expect("root fallback");
+        assert_eq!(at, "/");
         assert!(d.total >= d.avail && d.total > 0);
-        assert_eq!(d.total, disk_usage("/").unwrap().total);
+        assert_eq!(d.total, disk_usage("/").unwrap().0.total);
     }
 
     #[test]

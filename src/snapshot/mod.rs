@@ -168,7 +168,7 @@ fn once_data(cfg: &Config, src: &Sources, battery: impl FnOnce() -> Option<Batte
         load_floor: load_floor(cfg.load_floor, &src.cpu_root),
         cores: count_cpus(&src.cpu_root),
         mem: read_meminfo(&src.meminfo).unwrap_or_default(),
-        disk: disk_usage(&cfg.disk),
+        disk: disk_usage(&cfg.disk).map(|d| d.0),
         uptime_s: si.map(|s| s.uptime_s),
     }
 }
@@ -262,7 +262,7 @@ pub fn take_snapshot_with(cfg: &Config, src: &Sources, deps: &Deps, window: Dura
         }),
         cpu: cpu1,
         mem: read_meminfo(&src.meminfo).unwrap_or_default(),
-        disk: disk_usage(&cfg.disk),
+        disk: disk_usage(&cfg.disk).map(|d| d.0),
         battery,
         wifi,
         wifi_details: cfg.wifi_details,
