@@ -67,8 +67,8 @@ instead and `--json` reports `"method": "proc_stat"`. Process CPU% is exact.
 ## GPU
 
 termtop opens `/dev/mali0` (world-writable on the tested phone), checks the driver
-string, and reads hardware counters: utilisation, effective clock, shader, tiler and L2
-activity, plus which of your processes hold the GPU. The only driver on the whitelist is
+string, and reads hardware counters: utilisation and effective clock. It also counts how many
+of your other processes hold the GPU. The only driver on the whitelist is
 Mali **r32p1** (kbase interface 11.x, hardware counters v5, Mali-G57 tested). For any other
 driver termtop shows the driver string and nothing else. Utilisation is measured against the
 highest clock seen, since no readable clock exists, so it is marked `~`.

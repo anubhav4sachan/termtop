@@ -39,7 +39,11 @@ pub fn gpu_panel(st: &State, w: usize, h: usize) -> Vec<String> {
             let util = sample.as_ref().and_then(|s| s.util_pct);
             let eff = sample.as_ref().and_then(|s| s.eff_mhz);
             let mut first = match util {
-                Some(u) => format!("util {}", paint(st.color, heat(u), &format!("{u:>3.0}%"))),
+                // an estimate (the real maximum clock is not readable), hence the `~`
+                Some(u) => format!(
+                    "util {}",
+                    paint(st.color, heat(u), &format!("{:>4}", format!("~{u:.0}%")))
+                ),
                 None => "util  n/a".to_string(),
             };
             if let Some(e) = eff {
@@ -112,7 +116,7 @@ mod tests {
         }
         let l = gpu_panel(&st, 80, 2);
         assert!(
-            l[0].contains("util  42%") && l[0].contains("400/940MHz (eff/peak)"),
+            l[0].contains("util ~42%") && l[0].contains("400/940MHz (eff/peak)"),
             "{l:?}"
         );
         assert!(
