@@ -17,11 +17,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: aarch64-unknown-linux-musl
+      - run: cargo test --locked
       - name: build
         run: |
           cargo build --release --locked --target aarch64-unknown-linux-musl
           mkdir dist
           cp target/aarch64-unknown-linux-musl/release/termtop dist/termtop-aarch64-linux-musl
+          test "$(stat -c %s dist/termtop-aarch64-linux-musl)" -lt 1048576
           (cd dist && sha256sum termtop-aarch64-linux-musl > termtop-aarch64-linux-musl.sha256)
         env:
           RUSTFLAGS: --remap-path-prefix=${{ github.workspace }}=. --remap-path-prefix=/home/runner/.cargo=/cargo
