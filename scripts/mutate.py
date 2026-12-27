@@ -112,11 +112,16 @@ def recorded(out_path, tree):
     return {r["key"] for r in rows[1:]}
 
 
-def main():
+def options(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--out", default=os.path.join(ROOT, "target/tem/mutation.jsonl"))
+    ap.add_argument("--out", type=os.path.abspath,
+                    default=os.path.join(ROOT, "target/tem/mutation.jsonl"))
     ap.add_argument("--shard", default="1/1", help="i/n: every n-th mutant, starting at the i-th")
-    args = ap.parse_args()
+    return ap.parse_args(argv)
+
+
+def main():
+    args = options()
     index, count = (int(x) for x in args.shard.split("/"))
 
     tree = tree_hash(ROOT)

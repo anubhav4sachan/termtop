@@ -1,5 +1,6 @@
 """Tests for the quality scripts: `python3 -m unittest discover -s scripts`."""
 
+import os
 import unittest
 
 import gates
@@ -71,6 +72,11 @@ class Mutants(unittest.TestCase):
     def test_strings_comments_and_generics_are_left_alone(self):
         src = 'fn f(v: Vec<u8>) {\n    g("a < b"); // x == y\n}\n'
         self.assertEqual(mutate.sites("src/x.rs", src), [])
+
+    def test_a_bare_output_file_name_has_a_directory_to_create(self):
+        # CI passes `--out shard-1.jsonl`: an empty dirname made every shard die
+        out = mutate.options(["--shard", "1/8", "--out", "shard-1.jsonl"]).out
+        self.assertEqual(out, os.path.join(os.getcwd(), "shard-1.jsonl"))
 
     def test_signal_guards_are_never_mutated(self):
         src = "pub fn kill_group(pgid: u32) {\n    if pgid > 1 && true {}\n}\n"
