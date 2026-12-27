@@ -1,0 +1,12 @@
+{
+  "bssid": "02:00:00:00:00:00",
+  "frequency_mhz": 5745,
+  "ip": "192.0.2.70",
+  "link_speed_mbps": 390,
+  "mac_address": "02:00:00:00:00:00",
+  "network_id": -1,
+  "rssi": -45,
+  "ssid": "<unknown ssid>",
+  "ssid_hidden": true,
+  "supplicant_state": "COMPLETED"
+}

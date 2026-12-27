@@ -2,7 +2,7 @@
 
 > **Superseded in part** by `docs/superpowers/specs/2026-12-06-termtop-design.md` and the implementation plan `docs/superpowers/plans/2026-12-06-termtop-v1.md`. Where they differ, those win. Known differences from this file:
 > - No Shizuku/privileged mode at all; v1 uses cpuidle CPU%, netlink network counters and Mali counters.
-> - `unsafe` is allowed in `src/sys.rs` **and** `src/gpu/raw.rs` (not only `sys.rs`); the module layout in the plan is finer-grained than "Layout" below.
+> - `unsafe` is allowed in `src/sys.rs`, `src/netlink_sys.rs` **and** `src/gpu/raw.rs` (not only `sys.rs`); the module layout in the plan is finer-grained than "Layout" below.
 > - Wi-Fi SSID display is deferred (issue #1); `--wifi-details` stays but only adds SSID/BSSID to `--json` when the OS already returns them.
 > - New flags/keys: `--gpu`, `--all-ifaces`, `n` (cycle interface), sort keys `c`/`m`/`p` (PID)/`i` (I/O); new JSON fields `cpu.method`, `gpu`, `net.ifaces[]`.
 > - Step order: three verification spikes (CPU, netlink, GPU) come before any UI work.

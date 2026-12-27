@@ -1,0 +1,9 @@
+{
+  "bssid": "00:11:22:33:44:55",
+  "frequency_mhz": 2437,
+  "ip": "192.0.2.70",
+  "link_speed_mbps": 72,
+  "rssi": -61,
+  "ssid": "Café\u001b[2J",
+  "ssid_hidden": false
+}

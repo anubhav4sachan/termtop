@@ -1,0 +1,451 @@
+# What README.md and SECURITY.md promise, and the tests that check each. A feature counts only if
+# every test it names ran and passed. `safety = true` features must all count.
+
+[[feature]]
+id = "cpu-busy"
+desc = "per-core busy% from cpuidle, marked ~"
+tests = [
+  "sample::cpu::tests::idle_counters_give_busy_pct",
+  "view::panels::cpu::tests::cpu_panel_shows_tilde_label_and_per_core_rows",
+]
+
+[[feature]]
+id = "cpu-proc-stat"
+desc = "/proc/stat is used when readable and --json says which method"
+tests = [
+  "sample::cpu::tests::proc_stat_method_when_readable",
+  "sample::cpu::tests::proc_stat_computes_busy_from_jiffies",
+  "snapshot::tests::json_includes_cpu_method_gpu_and_ifaces",
+]
+
+[[feature]]
+id = "cpu-clock"
+desc = "clusters grouped by maximum clock, shown once per cluster"
+tests = [
+  "sample::cpu::tests::clusters_group_by_max_freq",
+  "view::panels::cpu::tests::the_clock_and_its_maximum_show_once_per_cluster_on_its_first_core",
+]
+
+[[feature]]
+id = "load"
+desc = "load as a percent of the cores, floor subtracted or given"
+tests = [
+  "sample::cpu::tests::load_floor_follows_the_mediatek_marker_unless_given",
+  "view::state::tests::load_is_a_percent_of_the_cores_above_the_floor",
+]
+
+[[feature]]
+id = "uptime"
+desc = "uptime in the header and --once"
+tests = [
+  "view::panels::tests::header_shows_host_uptime_tailscale_battery",
+  "view::fmt::tests::uptime_wording_matches_the_bash_script",
+]
+
+[[feature]]
+id = "memory"
+desc = "memory and swap from /proc/meminfo"
+tests = [
+  "sample::mem::tests::parse_meminfo_real_fixture",
+  "view::panels::mem::tests::mem_panel_shows_used_total_swap_disk",
+]
+
+[[feature]]
+id = "net-rates"
+desc = "per-interface rx/tx over netlink"
+tests = [
+  "net::netlink::tests::parses_captured_dump",
+  "net::rates::tests::rate_is_delta_over_wall",
+  "view::panels::net::tests::net_panel_shows_rates_and_totals",
+  "netlink_sys::tests::live_links_dump_includes_loopback",
+]
+
+[[feature]]
+id = "addresses"
+desc = "addresses over netlink with an `ip` fallback"
+tests = [
+  "net::netlink::tests::parses_captured_addrs",
+  "net::wifi::tests::parse_ip_addr_real_capture",
+  "net::sensors::tests::publishes_each_sensor",
+]
+
+[[feature]]
+id = "tailscale"
+desc = "Tailscale state, unknown rather than down"
+tests = [
+  "net::wifi::tests::tailscale_tun0_slash32_yes",
+  "net::wifi::tests::cgnat_on_rmnet_no",
+  "collect::tests::a_network_nobody_could_read_is_not_reported_as_tailscale_down",
+]
+
+[[feature]]
+id = "storage"
+desc = "storage line matches df and is labelled with what was measured"
+tests = [
+  "sys::tests::used_is_blocks_minus_free_so_reserved_blocks_are_not_used",
+  "collect::tests::a_disk_path_that_does_not_exist_is_not_the_label_of_root_figures",
+]
+
+[[feature]]
+id = "processes"
+desc = "own processes only, with exact CPU%"
+tests = [
+  "sample::proc::tests::cpu_pct_from_tick_delta",
+  "view::panels::procs::tests::proc_panel_footer_says_own_uid_only",
+]
+
+[[feature]]
+id = "gpu-counters"
+desc = "Mali utilisation and clock, marked ~"
+tests = [
+  "gpu::util::tests::util_from_known_blocks",
+  "collect::tests::live_gpu_samples_reach_the_state_and_its_history",
+  "view::panels::gpu::tests::gpu_panel_live_block_with_flag",
+]
+
+[[feature]]
+id = "gpu-clients"
+desc = "how many other processes hold the GPU"
+tests = [
+  "gpu::sampler::tests::gpu_pids_uses_fd_links_only",
+  "gpu::sampler::tests::gpu_pids_does_not_count_termtop_itself",
+]
+
+[[feature]]
+id = "no-gpu"
+desc = "--no-gpu leaves only the static GPU line"
+tests = [
+  "collect::tests::without_live_counters_the_gpu_is_read_once_and_released",
+  "cli::tests::gpu_counters_are_on_by_default_and_no_gpu_turns_them_off",
+]
+
+[[feature]]
+id = "battery"
+desc = "battery from termux-battery-status"
+tests = [
+  "sample::battery::tests::parses_real_fixture",
+  "net::sensors::tests::publishes_each_sensor",
+]
+
+[[feature]]
+id = "battery-marks"
+desc = "direction arrow, brackets for a cable"
+tests = [
+  "view::panels::tests::the_battery_mark_shows_direction_and_brackets_mean_a_cable_is_in",
+]
+
+[[feature]]
+id = "battery-power"
+desc = "watts and time to empty or full"
+tests = [
+  "sample::battery::tests::watts_units",
+  "sample::battery::tests::eta_discharging",
+  "sample::battery::tests::eta_charging_needs_pct_5_to_99",
+]
+
+[[feature]]
+id = "wifi"
+desc = "signal, speed and band"
+tests = [
+  "net::wifi::tests::parse_wifi_with_ssid_keeps_it_raw_for_the_display_layer",
+  "view::panels::net::tests::status_line_has_address_wifi_ssh_services_and_ping",
+]
+
+[[feature]]
+id = "wifi-name-hidden"
+safety = true
+desc = "the Wi-Fi name is never drawn"
+tests = [
+  "view::panels::tests::the_wifi_name_is_never_drawn",
+]
+
+[[feature]]
+id = "unknown-is-na"
+desc = "what Android hides is n/a or null, never a number"
+tests = [
+  "snapshot::tests::json_has_null_not_zero_for_unavailable",
+  "view::once::tests::unavailable_things_say_so_never_zero",
+  "view::panels::mem::tests::unavailable_memory_and_disk_are_na_not_zero",
+  "view::panels::net::tests::unknown_rate_is_na_not_zero",
+]
+
+[[feature]]
+id = "clock"
+desc = "local time in the header, with TZ set or not"
+tests = [
+  "view::fmt::tests::a_tz_name_the_library_cannot_load_still_asks_date",
+  "view::fmt::tests::clock_applies_the_offset_and_wraps",
+]
+
+[[feature]]
+id = "opt-interval"
+desc = "--interval: default 2s, minimum 100ms"
+tests = [
+  "cli::tests::defaults",
+  "cli::tests::interval_min_100ms_and_rejects_zero",
+]
+
+[[feature]]
+id = "opt-sensor-interval"
+desc = "--sensor-interval: 30s, minimum 5s, 1x/2x/3x"
+tests = [
+  "cli::tests::sensor_interval_clamped_to_5s",
+  "net::sensors::tests::intervals_are_1x_2x_3x_of_the_sensor_interval",
+]
+
+[[feature]]
+id = "opt-svc"
+desc = "--svc probes loopback services, empty turns them off"
+tests = [
+  "net::probes::tests::parse_svcs_default_style",
+  "net::sensors::tests::probes_thread_reports_services_and_ping",
+  "cli::tests::ping_hostname_rejected_and_svc_validated",
+]
+
+[[feature]]
+id = "opt-ping"
+desc = "--ping takes an IP literal only"
+tests = [
+  "net::probes::tests::parse_ping_accepts_ip_literals",
+  "net::probes::tests::parse_ping_rejects_hostname",
+]
+
+[[feature]]
+id = "opt-no-cmdline"
+safety = true
+desc = "--no-cmdline never reads command lines"
+tests = [
+  "collect::tests::no_cmdline_means_no_command_line_is_ever_read",
+]
+
+[[feature]]
+id = "opt-all-ifaces"
+desc = "--all-ifaces lists idle interfaces"
+tests = [
+  "view::panels::net::tests::net_panel_hides_idle_ccmni_unless_all_ifaces",
+]
+
+[[feature]]
+id = "opt-name"
+desc = "--name, else host name, else model"
+tests = [
+  "view::fmt::tests::host_prefers_name_then_a_real_hostname_then_the_device_model",
+]
+
+[[feature]]
+id = "opt-disk"
+desc = "--disk, falling back to /"
+tests = [
+  "sample::mem::tests::disk_usage_falls_back_to_root",
+]
+
+[[feature]]
+id = "opt-once"
+desc = "--once prints five lines and exits"
+tests = [
+  "once_prints_the_five_lines_fast",
+  "view::once::tests::once_text_is_5_lines",
+  "snapshot::tests::once_does_not_open_gpu_netlink_or_run_wifi",
+]
+
+[[feature]]
+id = "opt-json"
+desc = "--json prints one snapshot"
+tests = [
+  "json_stdout_contains_no_escape_bytes",
+  "json_to_closed_pipe_exits_quietly",
+]
+
+[[feature]]
+id = "opt-wifi-details"
+desc = "--wifi-details adds the Wi-Fi name to --json only"
+tests = [
+  "cli::tests::wifi_details_flag_is_json_only",
+  "snapshot::tests::json_omits_cmdline_ssid_bssid_by_default",
+]
+
+[[feature]]
+id = "opt-version-help"
+desc = "--version, --help, bad flags"
+tests = [
+  "version_help_and_bad_flags",
+]
+
+[[feature]]
+id = "key-quit"
+desc = "q quits and restores the terminal"
+tests = [
+  "q_exits_and_restores_terminal",
+]
+
+[[feature]]
+id = "key-pause"
+desc = "space pauses"
+tests = [
+  "pause_stops_sampling_but_keeps_input",
+  "app::tests::tick_is_skipped_while_paused",
+]
+
+[[feature]]
+id = "key-sort"
+desc = "c m p i sort"
+tests = [
+  "controls::tests::sort_keys_c_m_p_i",
+  "input::tests::sorts_put_unknown_last_and_break_ties_by_pid",
+]
+
+[[feature]]
+id = "key-filter"
+desc = "/ filters"
+tests = [
+  "controls::tests::filter_flow_enter_keeps_esc_clears_and_q_is_text_while_typing",
+  "input::tests::filter_is_substring_and_capped_at_64",
+]
+
+[[feature]]
+id = "key-tree"
+desc = "t shows the tree"
+tests = [
+  "controls::tests::q_quits_space_pauses_t_toggles_tree",
+  "input::tests::tree_orphans_become_roots_and_cycle_terminates",
+]
+
+[[feature]]
+id = "key-arrows"
+desc = "arrows select; the cursor stays on top until moved"
+tests = [
+  "input::tests::arrow_sequences",
+  "input::tests::the_cursor_stays_on_the_top_row_until_the_user_moves_it",
+]
+
+[[feature]]
+id = "key-next-iface"
+desc = "n shows the next interface"
+tests = [
+  "controls::tests::n_cycles_the_interface_and_is_text_while_filtering",
+]
+
+[[feature]]
+id = "key-kill"
+desc = "k and K send SIGTERM and SIGKILL"
+tests = [
+  "app::tests::k_then_y_signals_the_selected_process_and_says_so",
+  "app::tests::capital_k_sends_sigkill",
+]
+
+[[feature]]
+id = "resize-suspend"
+desc = "resize redraws; Ctrl-Z and fg work"
+tests = [
+  "resize_triggers_redraw",
+  "suspend_restores_the_terminal_and_resume_takes_it_back",
+]
+
+[[feature]]
+id = "sec-no-files-no-listen"
+safety = true
+desc = "writes no files, opens no listening sockets"
+tests = [
+  "a_running_tui_writes_no_file_and_listens_on_nothing",
+]
+
+[[feature]]
+id = "sec-no-shell"
+safety = true
+desc = "fixed commands without a shell"
+tests = [
+  "net::cmd::tests::arguments_are_not_shell_interpreted",
+]
+
+[[feature]]
+id = "sec-bounded-commands"
+safety = true
+desc = "command output capped, killed with its children at the timeout"
+tests = [
+  "net::cmd::tests::output_capped_at_64k",
+  "net::cmd::tests::times_out_and_kills",
+  "net::cmd::tests::a_timeout_kills_the_grandchild_too_not_only_the_wrapper",
+  "quitting_kills_a_hung_sensor_command",
+]
+
+[[feature]]
+id = "sec-bounded-reads"
+safety = true
+desc = "every read is bounded"
+tests = [
+  "sample::read::tests::read_is_capped_at_64_kib",
+  "net::netlink::tests::parse_links_caps_message_count",
+  "netlink_sys::tests::dump_stops_at_message_cap",
+]
+
+[[feature]]
+id = "sec-netlink-untrusted"
+safety = true
+desc = "netlink lengths checked before slicing"
+tests = [
+  "net::netlink::tests::truncated_buffer_does_not_panic",
+  "net::netlink::tests::oversized_attr_len_is_rejected",
+  "net::netlink::tests::bogus_message_length_stops_parsing",
+]
+
+[[feature]]
+id = "sec-clean-output"
+safety = true
+desc = "outside strings are cleaned before the terminal"
+tests = [
+  "view::text::tests::clean_drops_esc_bel_c0_del_c1",
+  "view::panels::procs::tests::hostile_process_names_never_reach_the_screen",
+  "view::once::tests::once_text_cleans_hostile_name",
+  "snapshot::tests::json_strings_are_cleaned",
+]
+
+[[feature]]
+id = "sec-kill-guard"
+safety = true
+desc = "kill asks; refuses PID 1 and itself; name for ancestors, sshd and the Termux app"
+tests = [
+  "kill::tests::kill_refuses_pid1_and_self",
+  "kill::tests::kill_requires_name_for_sshd_and_ancestors",
+  "kill::tests::the_termux_app_needs_its_name_but_its_api_plugin_does_not",
+  "controls::tests::kill_confirm_flow_needs_y_and_anything_else_cancels",
+  "controls::tests::protected_process_needs_its_exact_name",
+]
+
+[[feature]]
+id = "sec-kill-recheck"
+safety = true
+desc = "start time re-checked before the signal"
+tests = [
+  "kill::tests::kill_rechecks_start_ticks",
+  "app::tests::a_reused_pid_is_reported_and_nothing_is_signalled",
+]
+
+[[feature]]
+id = "sec-json-secrets"
+safety = true
+desc = "--json leaves out command lines, SSID and BSSID"
+tests = [
+  "snapshot::tests::json_omits_cmdline_ssid_bssid_by_default",
+  "snapshot::tests::processes_are_listed_without_cmdline",
+]
+
+[[feature]]
+id = "sec-restore"
+safety = true
+desc = "a panic or fatal signal restores the terminal; a panic exits 2"
+tests = [
+  "panic_in_tui_restores_once",
+  "panic_on_a_background_thread_restores_the_pty_once",
+  "panic_on_a_background_thread_also_exits_2",
+  "hangup_interrupt_and_terminate_exit_quietly_and_restore",
+]
+
+[[feature]]
+id = "sec-gpu-limited"
+safety = true
+desc = "unknown driver only handshakes; an error switches the GPU off"
+tests = [
+  "gpu::tests::whitelist_accepts_r32p1_rejects_others",
+  "gpu::tests::unsupported_driver_calls_only_the_handshake",
+  "gpu::sampler::tests::a_failing_reader_disables_sampling_and_reports_why",
+]
